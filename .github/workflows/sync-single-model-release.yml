@@ -160,6 +160,7 @@ jobs:
         if: steps.release.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          LINT_BASE: ${{ steps.upstream.outputs.upstream_tag }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.upstream_tag }}
         run: |
