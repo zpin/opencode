@@ -24,25 +24,37 @@ concurrency:
 
 jobs:
   release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - major: 1
+            branch: shared-model-release
+            package: opencode
+          - major: 2
+            branch: shared-model-release-v2
+            package: cli
+    env:
+      MAJOR: ${{ matrix.major }}
+      RELEASE_BRANCH: ${{ matrix.branch }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: shared-model-release
 
-      - name: Resolve upstream v1 release
+      - name: Resolve upstream v${{ matrix.major }} release
         id: upstream
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           if ! upstream_tag="$(gh api --paginate 'repos/anomalyco/opencode/releases?per_page=100' |
-            jq -ers '[.[][] | select(.draft == false and .prerelease == false)
-              | .tag_name | select(test("^v1\\.[0-9]+\\.[0-9]+$"))]
+            jq -ers --arg major "$MAJOR" '[.[][] | select(.draft == false and .prerelease == false)
+              | .tag_name | select(test("^v" + $major + "\\.[0-9]+\\.[0-9]+$"))]
               | max_by(ltrimstr("v") | split(".") | map(tonumber))')"; then
-            echo "::error::Could not resolve a stable upstream v1 release"
+            echo "::error::Could not resolve a stable upstream v$MAJOR release"
             exit 1
           fi
           echo "upstream_tag=$upstream_tag" >> "$GITHUB_OUTPUT"
@@ -57,7 +69,6 @@ jobs:
           git remote add upstream https://github.com/anomalyco/opencode.git
           git fetch --tags origin
           git fetch --no-tags upstream "refs/tags/$UPSTREAM_TAG:refs/tags/$UPSTREAM_TAG"
-          git fetch origin shared-model-selection
 
           # Start from a clean upstream tag, remove workflows from the release branch, then apply our customization.
           git checkout "$UPSTREAM_TAG"
@@ -67,9 +78,13 @@ jobs:
             git rm -f "${workflow_files[@]}"
             git commit -m "Remove upstream workflows from patched release"
           fi
-          git cherry-pick --no-edit origin/shared-model-selection
-          git show "$GITHUB_SHA:.github/pii-ranges.patch" | git apply --index
-          git commit -m "Persist and highlight locally restored PII in assistant replies"
+          if [[ $MAJOR == 1 ]]; then
+            git cherry-pick --no-edit origin/shared-model-selection
+            git show "$GITHUB_SHA:.github/pii-ranges.patch" | git apply --index
+          else
+            git show "$GITHUB_SHA:.github/opencode2.patch" | git apply --index
+          fi
+          git commit -m "Apply dev-env customizations for v$MAJOR"
 
       - name: Resolve patched release
         id: release
@@ -115,14 +130,29 @@ jobs:
         if: steps.release.outputs.exists != 'true'
         env:
           OPENCODE_VERSION: ${{ steps.upstream.outputs.version }}
-        run: bun run packages/opencode/script/build.ts
+        run: |
+          if [[ $MAJOR == 1 ]]; then
+            bun run packages/opencode/script/build.ts
+          else
+            for target in linux-x64-baseline linux-arm64; do
+              OPENCODE_TARGET="$target" bun run packages/cli/script/build.ts --outdir="dist/$target"
+            done
+          fi
 
       - name: Package release
         if: steps.release.outputs.exists != 'true'
         run: |
           mkdir release
-          tar -C packages/opencode/dist/opencode-linux-x64-baseline/bin -czf release/opencode-linux-x64-baseline.tar.gz opencode
-          tar -C packages/opencode/dist/opencode-linux-arm64/bin -czf release/opencode-linux-arm64.tar.gz opencode
+          for target in linux-x64-baseline linux-arm64; do
+            dist="packages/${{ matrix.package }}/dist"
+            bin="$dist/opencode-$target/bin"
+            if [[ $MAJOR == 2 ]]; then bin="$dist/$target/cli-$target/bin"; fi
+            if [[ $target == linux-x64-baseline ]]; then
+              version="$("$bin/opencode" --version)"
+              test "${version#opencode v}" = "${{ steps.upstream.outputs.version }}"
+            fi
+            tar -C "$bin" -czf "release/opencode-$target.tar.gz" opencode
+          done
           cd release
           sha256sum *.tar.gz > checksums.txt
 
@@ -139,9 +169,11 @@ jobs:
           fi
 
           git tag "$RELEASE_TAG"
-          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:shared-model-release "$RELEASE_TAG"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "+HEAD:refs/heads/$RELEASE_BRANCH" "refs/tags/$RELEASE_TAG"
           gh release create "$RELEASE_TAG" release/* \
             --repo "$GITHUB_REPOSITORY" \
-            --target shared-model-release \
+            --target "$RELEASE_BRANCH" \
+            --latest="$(test "$MAJOR" = 1 && echo true || echo false)" \
             --title "OpenCode $RELEASE_TAG" \
-            --notes "Patched build of anomalyco/opencode $UPSTREAM_TAG with opt-in shared Plan and Build model selection and highlights for locally restored PII."
+            --notes "Patched build of anomalyco/opencode $UPSTREAM_TAG for dev-env with shared Plan and Build model selection."
