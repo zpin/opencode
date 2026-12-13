@@ -1,0 +1,87 @@
+--- a/packages/schema/src/v1/session.ts
++++ b/packages/schema/src/v1/session.ts
+@@ -103,5 +103,6 @@
+   ...partBase,
+   type: Schema.Literal("text"),
+   text: Schema.String,
++  piiRanges: Schema.optional(Schema.Array(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt }))),
+   synthetic: Schema.optional(Schema.Boolean),
+   ignored: Schema.optional(Schema.Boolean),
+--- a/packages/plugin/src/index.ts
++++ b/packages/plugin/src/index.ts
+@@ -327,4 +327,4 @@
+   "experimental.text.complete"?: (
+     input: { sessionID: string; messageID: string; partID: string },
+-    output: { text: string },
++    output: { text: string; piiRanges?: { start: number; end: number }[] },
+   ) => Promise<void>
+--- a/packages/sdk/js/src/v2/gen/types.gen.ts
++++ b/packages/sdk/js/src/v2/gen/types.gen.ts
+@@ -381,5 +381,6 @@
+   messageID: string
+   type: "text"
+   text: string
++  piiRanges?: { start: number; end: number }[]
+   synthetic?: boolean
+   ignored?: boolean
+--- a/packages/opencode/src/session/processor.ts
++++ b/packages/opencode/src/session/processor.ts
+@@ -528,5 +528,5 @@
+             // oxlint-disable-next-line no-self-assign -- reactivity trigger
+             ctx.currentText.text = ctx.currentText.text
+-            ctx.currentText.text = (yield* plugin.trigger(
++            const completed = yield* plugin.trigger(
+               "experimental.text.complete",
+               {
+@@ -536,6 +536,8 @@
+               },
+-              { text: ctx.currentText.text },
+-            )).text
++              { text: ctx.currentText.text, piiRanges: ctx.currentText.piiRanges },
++            )
++            ctx.currentText.text = completed.text
++            if (completed.piiRanges?.length) ctx.currentText.piiRanges = completed.piiRanges
+             {
+               const end = Date.now()
+               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
+--- a/packages/tui/src/theme/index.ts
++++ b/packages/tui/src/theme/index.ts
+@@ -883,4 +883,8 @@
+     },
++    {
++      scope: ["markup.pii.local.restored"],
++      style: { foreground: theme.warning, underline: true },
++    },
+     {
+       scope: ["markup.link"],
+       style: {
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -1625,4 +1625,5 @@
+     <Show when={props.part.text.trim()}>
+       <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} paddingLeft={3} marginTop={1} flexShrink={0}>
++        <Show when={props.part.piiRanges} keyed fallback={
+         <markdown
+           syntaxStyle={syntax()}
+@@ -1635,5 +1636,21 @@
+           bg={theme.background}
+         />
++        }>
++          {(ranges) => (
++            <code
++              filetype="markdown"
++              syntaxStyle={syntax()}
++              content={props.part.text}
++              conceal={ctx.conceal()}
++              fg={theme.markdownText}
++              bg={theme.background}
++              onHighlight={(highlights) => [
++                ...highlights,
++                ...ranges.map(({ start, end }): [number, number, string] => [start, end, "markup.pii.local.restored"]),
++              ]}
++            />
++          )}
++        </Show>
+       </box>
+     </Show>
+   )

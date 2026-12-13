@@ -64,6 +64,8 @@ jobs:
             git commit -m "Remove upstream workflows from patched release"
           fi
           git cherry-pick --no-edit origin/shared-model-selection
+          git show "$GITHUB_SHA:.github/pii-ranges.patch" | git apply --index
+          git commit -m "Persist and highlight locally restored PII in assistant replies"
 
       - name: Resolve patched release
         id: release
@@ -138,4 +140,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target shared-model-release \
             --title "OpenCode $RELEASE_TAG" \
-            --notes "Patched build of anomalyco/opencode $UPSTREAM_TAG with opt-in shared Plan and Build model selection."
+            --notes "Patched build of anomalyco/opencode $UPSTREAM_TAG with opt-in shared Plan and Build model selection and highlights for locally restored PII."
