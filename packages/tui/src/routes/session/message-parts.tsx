@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import os from "node:os"
+import { useData } from "../../context/data"
+import { useLocation } from "../../context/location"
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { RGBA, TextAttributes, type MouseEvent } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
@@ -216,10 +222,28 @@ export function TextPart(props: {
   const plugins = usePlugin()
   const links = useSessionLinks()
   const math = useInlineMath()
+  const data = useData()
+  const location = useLocation()
+  // Keep stored history redacted. Restore only completed text in the local terminal.
+  const display = createMemo(() => {
+    const text = props.part.text.trim()
+    if (!props.message.time.completed || !text.includes("__PII_")) return text
+    const info = data.location.info(location.ref ?? data.location.default())
+    if (!info) return text
+    const root = info.project.directory === "/" ? info.directory : info.project.directory
+    const key = createHash("sha256").update(root).digest("hex")
+    const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state")
+    return text.replace(/__PII_((?:[A-Z]+\d*_)?\d+)__/g, (token, id) => {
+      try {
+        const value = JSON.parse(readFileSync(path.join(state, "opencode2", "pii", key, `value-${id}.json`), "utf8"))
+        return typeof value === "string" ? `**${value}**` : token
+      } catch { return token }
+    })
+  })
   const find = useFindHighlight(() => ({
     messageID: props.message.id,
     partID: props.partID,
-    text: props.part.text.trim(),
+    text: display(),
   }))
   return (
     <Show when={props.part.text.trim()}>
@@ -233,7 +257,7 @@ export function TextPart(props: {
           }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
-          content={props.part.text.trim()}
+          content={display()}
           streaming={props.message.time.completed === undefined}
           tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
