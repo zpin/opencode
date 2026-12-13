@@ -1,3 +1,51 @@
+diff --git a/packages/core/src/database/database.ts b/packages/core/src/database/database.ts
+--- a/packages/core/src/database/database.ts
++++ b/packages/core/src/database/database.ts
+@@ -68,2 +68,2 @@
+-export function layer(options: Options = { path: ":memory:" }) {
++export function layer(options: Options = { path: ":memory:" }, legacyCredentials = true) {
+   return Layer.unwrap(
+@@ -74,3 +74,3 @@
+           ? databaseLayer(Semaphore.make(1))
+-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
++          : databaseLayer(Effect.succeed(lockFor(filename)), legacyCredentials)
+         ).pipe(Layer.provide(sqliteLayer({ filename })))
+diff --git a/packages/core/src/credential.ts b/packages/core/src/credential.ts
+--- a/packages/core/src/credential.ts
++++ b/packages/core/src/credential.ts
+@@ -7,2 +7,3 @@
+ import { Integration } from "@opencode/schema/integration"
++import { Global } from "@opencode/util/global"
+ import { Database } from "./database/database.js"
+@@ -87,6 +88,16 @@
+   Effect.gen(function* () {
+-    const db = (yield* Database.Service).db
+     const bus = yield* Bus.Service
+     const flock = yield* EffectFlock.Service
+     const scope = yield* Effect.scope
++    const profile = process.env.OPENCODE2_AUTH_DIR
++    // Only Credential uses the profile database. Never import a project's legacy auth.json into it.
++    // Hold the cross-process lock through schema migration, but keep the connection for this service's lifetime.
++    const db = profile
++      ? yield* Layer.buildWithScope(Database.layer({ path: `${profile}/opencode2.db` }, false), scope).pipe(
++          flock.withLock("opencode2-credential-bootstrap", profile),
++          Effect.map((services) => Context.get(services, Database.Service).db),
++          Effect.orDie,
++        )
++      : (yield* Database.Service).db
++
+     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
+@@ -149,3 +160,3 @@
+           const fiber = yield* operation.pipe(
+-            flock.withLock(`credential-refresh:${id}`),
++            flock.withLock(`credential-refresh:${id}`, profile),
+             Effect.ensuring(Effect.sync(() => pending.delete(id))),
+@@ -348,3 +359,3 @@
+ )
+-
+-export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node] })
++
++export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node, Global.node] })
 diff --git a/packages/util/src/global.ts b/packages/util/src/global.ts
 --- a/packages/util/src/global.ts
 +++ b/packages/util/src/global.ts
