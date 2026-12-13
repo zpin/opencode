@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+env:
+  DO_NOT_TRACK: "1"
+  TURBO_TELEMETRY_DISABLED: "1"
+
 concurrency:
   group: sync-single-model-release
   cancel-in-progress: false
