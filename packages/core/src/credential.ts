@@ -5,6 +5,7 @@ import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "e
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
+import { Global } from "@opencode/util/global"
 import { Database } from "./database/database.js"
 import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -85,10 +86,20 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Cr
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
+    const profile = process.env.OPENCODE2_AUTH_DIR
+    // Only Credential uses the profile database. Never import a project's legacy auth.json into it.
+    // Hold the cross-process lock through schema migration, but keep the connection for this service's lifetime.
+    const db = profile
+      ? yield* Layer.buildWithScope(Database.layer({ path: `${profile}/opencode2.db` }, false), scope).pipe(
+          flock.withLock("opencode2-credential-bootstrap", profile),
+          Effect.map((services) => Context.get(services, Database.Service).db),
+          Effect.orDie,
+        )
+      : (yield* Database.Service).db
+
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
@@ -147,7 +158,7 @@ const layer = Layer.effect(
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
-            flock.withLock(`credential-refresh:${id}`),
+            flock.withLock(`credential-refresh:${id}`, profile),
             Effect.ensuring(Effect.sync(() => pending.delete(id))),
             Effect.forkIn(scope),
           )
@@ -347,4 +358,4 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node, Global.node] })
