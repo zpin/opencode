@@ -263,9 +263,11 @@ const layer = Layer.effect(
     })
 
     const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
+      // Share the advertised catalog. Task execution checks the active agent's permissions.
+      const catalog = agent.name === "plan" && !flags.experimentalPlanMode ? yield* agents.get("build") : agent
       const items = (yield* agents.list()).filter((item) => item.mode !== "primary")
       const filtered = items.filter(
-        (item) => Permission.evaluate("task", item.name, agent.permission).action !== "deny",
+        (item) => Permission.evaluate("task", item.name, (catalog ?? agent).permission).action !== "deny",
       )
       const list = filtered.toSorted((a, b) => a.name.localeCompare(b.name))
       const description = list
