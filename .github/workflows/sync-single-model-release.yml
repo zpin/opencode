@@ -135,7 +135,7 @@ jobs:
             bun run packages/opencode/script/build.ts
           else
             for target in linux-x64-baseline linux-arm64; do
-              OPENCODE_TARGET="$target" bun run packages/cli/script/build.ts --outdir="dist/$target"
+              OPENCODE_TARGET="$target" bun run packages/cli/script/build.ts --skip-web-ui --outdir="dist/$target"
             done
           fi
 
