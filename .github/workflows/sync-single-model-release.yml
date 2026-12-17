@@ -85,6 +85,8 @@ jobs:
             git show "$GITHUB_SHA:.github/cache-fixes.patch" | git apply --index
           else
             git show "$GITHUB_SHA:.github/opencode2.patch" | git apply --index
+            git show "$GITHUB_SHA:.github/cache-display-v2.patch" | git apply --index
+            git show "$GITHUB_SHA:.github/mode-headers-v2.patch" | git apply --index
           fi
           git commit -m "Apply dev-env customizations for v$MAJOR"
 
@@ -129,6 +131,8 @@ jobs:
           bun run --cwd packages/tui typecheck
           if [[ $MAJOR == 1 ]]; then
             bun test --cwd packages/opencode test/session/prompt.test.ts -t 'stable request prefix'
+          else
+            bun test --cwd packages/core test/plugin/plan.test.ts
           fi
 
       - name: Build Linux binaries

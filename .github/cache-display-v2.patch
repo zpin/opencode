@@ -1,0 +1,66 @@
+diff --git a/packages/tui/src/feature-plugins/sidebar/context.tsx b/packages/tui/src/feature-plugins/sidebar/context.tsx
+index 3ea5af7b35..a23f0f0ce9 100644
+--- a/packages/tui/src/feature-plugins/sidebar/context.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/context.tsx
+@@ -1,3 +1,4 @@
++import type { TokenUsageInfo } from "@opencode/client"
+ import { Plugin } from "@opencode/plugin/tui"
+ import { createMemo, Show } from "solid-js"
+ import { contextUsage } from "../../util/session"
+@@ -12,13 +13,34 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
+   const msg = createMemo(() => props.context.data.session.message.list(props.sessionID))
+   const session = createMemo(() => props.context.data.session.get(props.sessionID))
+   const cost = createMemo(() => props.context.data.session.cost(props.sessionID))
++  const cache = createMemo(() => {
++    const messages = msg()
++    const boundary = session()?.revert?.messageID
++    const end = boundary ? messages.findIndex((m) => m.id === boundary) : messages.length
++    if (end < 1) return
++    const start = messages.findLastIndex((m, i) => i < end && m.type === "user")
++    if (start < 0) return
++    const steps = messages.slice(start + 1, end).flatMap((m) => {
++      if (m.type !== "assistant" || !m.tokens) return []
++      const { input, cache } = m.tokens
++      return input + cache.read + cache.write > 0 ? [m.tokens] : []
++    })
++    const latest = steps.at(-1)
++    if (latest) return { first: steps[0], latest }
++  })
++
++  function rate({ input, cache }: TokenUsageInfo) {
++    const percent = (100 * cache.read) / (input + cache.read + cache.write)
++    const status = percent >= 90 ? "success" : percent >= 50 ? "warning" : "error"
++    return <span style={{ fg: theme.text.feedback[status].base }}>{percent.toFixed(1)}%</span>
++  }
+ 
+   const state = createMemo(() =>
+     contextUsage(msg(), props.context.data.location.model.list(session()?.location), session()?.revert?.messageID),
+   )
+ 
+   return (
+-    <Show when={state() || cost() > 0}>
++    <Show when={state() || cost() > 0 || cache()}>
+       <box>
+         <text fg={theme.text.base}>
+           <b>Context</b>
+@@ -36,6 +58,20 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
+         <Show when={cost() > 0}>
+           <text fg={theme.text.muted}>{money.format(cost())} spent</text>
+         </Show>
++        <Show when={cache()}>
++          {(usage) => (
++            <box marginTop={1}>
++              <text fg={theme.text.base}>
++                <b>Cache hit rate</b>
++              </text>
++              <text fg={theme.text.muted}>Turn start: {rate(usage().first)}</text>
++              <text fg={theme.text.muted}>Latest: {rate(usage().latest)}</text>
++              <text fg={theme.text.muted}>{usage().latest.cache.read.toLocaleString()} read</text>
++              <text fg={theme.text.muted}>{usage().latest.cache.write.toLocaleString()} write</text>
++              <text fg={theme.text.muted}>{usage().latest.input.toLocaleString()} uncached</text>
++            </box>
++          )}
++        </Show>
+       </box>
+     </Show>
+   )

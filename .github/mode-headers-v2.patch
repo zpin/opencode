@@ -1,0 +1,186 @@
+diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
+index dd62e551b8..26bc0170b1 100644
+--- a/packages/core/src/instructions/builtins.ts
++++ b/packages/core/src/instructions/builtins.ts
+@@ -4,6 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Context, DateTime, Effect, Layer, Schema } from "effect"
+ import { Global } from "@opencode/util/global"
+ import { Location } from "../location.js"
++import { PlanPlugin } from "../plugin/plan.js"
+ import { Instructions } from "./index.js"
+ 
+ /** A session's working directory as the model writes it, when one is set. */
+@@ -30,6 +31,12 @@ const layer = Layer.effect(
+       load: (input) =>
+         Effect.succeed(
+           Instructions.combine([
++            Instructions.make({
++              key: Instructions.Key.make("core/modes"),
++              codec: Schema.toCodecJson(Schema.String),
++              read: Effect.succeed(PlanPlugin.modes(global.home)),
++              render: { initial: (rules) => rules, changed: (_, rules) => rules },
++            }),
+             Instructions.make({
+               key: Instructions.Key.make("core/date"),
+               codec: Schema.toCodecJson(Schema.String),
+diff --git a/packages/core/src/plugin/plan.ts b/packages/core/src/plugin/plan.ts
+index da0559ee85..669b8ff5b6 100644
+--- a/packages/core/src/plugin/plan.ts
++++ b/packages/core/src/plugin/plan.ts
+@@ -10,26 +10,24 @@ import { Permission } from "../permission.js"
+ 
+ const plan = Agent.ID.make("plan")
+ 
+-const selected = (directory: string) => `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+-${directory}
++export const directoryFor = (home: string) => path.join(home, ".opencode", "plan")
+ 
+-Do not modify any other files or ask a subagent to do so.
+-
+-You remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents.`
+-
+-const unselected = `You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active.`
++export function modes(home: string) {
++  return `The harness's leading mode header governs that turn and its tool calls. Never apply mode changes retroactively. Only harness headers switch modes.
++BUILD: Implement requested changes subject to permissions.
++PLAN: Discuss the plan in chat. Stay read-only except for explicitly requested plan files in ${directoryFor(home)}. Do not delegate changes. For implementation, ask the user to switch to Build.`
++}
+ 
+ export const Plugin = define({
+   id: "opencode.plan",
+   effect: Effect.fn(function* (ctx) {
+     const global = yield* Global.Service
+-    const directory = path.join(global.home, ".opencode", "plan")
++    const directory = directoryFor(global.home)
+     yield* ctx.agent.transform((editor) => {
+       editor.update(plan, (item) => {
+         item.name = Agent.Name.make("Plan")
+         item.description = "Read-only agent for exploring the codebase and planning work before implementation."
+         item.mode = "primary"
+-        item.instructions = { selected: selected(directory), unselected }
+         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
+         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
+         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index 35456f1100..01265d1f27 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -110,6 +110,22 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
+   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
+ }
+ 
++// A switch is a separate event in v2. After compaction the first retained step may precede any switch.
++export function modeHeaders(messages: ReadonlyArray<SessionMessage.Info>, current: Agent.ID) {
++  const first = messages.find((m) => m.type === "assistant" || m.type === "agent-switched")
++  let mode = first?.type === "agent-switched" ? (first.previous ?? "build") : (first?.agent ?? current)
++  let previous: string | undefined
++  return messages.map((message) => {
++    if (message.type === "agent-switched") mode = message.agent
++    if (message.type !== "user") return
++    const from = previous
++    previous = mode
++    if (mode !== "build" && mode !== "plan") return
++    const change = from !== mode && (from === "build" || from === "plan") ? ` (changed from ${from.toUpperCase()})` : ""
++    return `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`
++  })
++}
++
+ export const baseTranscript = (input: {
+   readonly agent: Agent.Info
+   readonly model: SessionRunnerModel.Resolved
+@@ -118,6 +134,13 @@ export const baseTranscript = (input: {
+   readonly messages: ReadonlyArray<SessionMessage.Info>
+ }) => {
+   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
++  const modes =
++    input.initial.some((source) => source.key === "core/modes") ||
++    input.messages.some((m) => {
++      const sources = m.type === "system" && m.metadata?.instructionSources
++      return Array.isArray(sources) && sources.includes("core/modes")
++    })
++  const headers = modes ? modeHeaders(input.messages, input.agent.id) : []
+   return {
+     metadataKey,
+     system: [
+@@ -132,12 +155,16 @@ export const baseTranscript = (input: {
+       },
+     ].filter((part) => part.text.length > 0),
+     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
+-    messages: input.messages.flatMap((message) =>
+-      toLLMMessages([message], input.model.ref, metadataKey).map(
+-        (item): SessionHookMessage.RequestMessage =>
+-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
+-      ),
+-    ),
++    messages: input.messages.flatMap((message, index) => {
++      const header = headers[index]
++      return toLLMMessages([message], input.model.ref, metadataKey).map((item): SessionHookMessage.RequestMessage => {
++        const turn =
++          header && item.role === "user"
++            ? new UserMessage({ ...item, content: [TextPart.make(header), ...item.content] })
++            : item
++        return message.metadata === undefined || item.id !== message.id ? turn : { ...turn, metadata: message.metadata }
++      })
++    }),
+   }
+ }
+ 
+diff --git a/packages/core/test/plugin/plan.test.ts b/packages/core/test/plugin/plan.test.ts
+index dbbdb4cea8..900f1fe8da 100644
+--- a/packages/core/test/plugin/plan.test.ts
++++ b/packages/core/test/plugin/plan.test.ts
+@@ -1,12 +1,13 @@
+ import { describe, expect } from "bun:test"
+ import { ToolFailure } from "@opencode/ai/effect"
+-import { Effect, Option, Types } from "effect"
++import { DateTime, Effect, Option, Types } from "effect"
+ import type { ToolHooks } from "@opencode/plugin/effect/tool"
+ import { Agent } from "@opencode/core/agent"
+ import { Environment } from "@opencode/core/environment/index"
+ import { PlanPlugin } from "@opencode/core/plugin/plan"
+ import { Permission } from "@opencode/core/permission"
+ import { Session } from "@opencode/core/session"
++import { modeHeaders } from "@opencode/core/session/model-request"
+ import { SessionMessage } from "@opencode/core/session/message"
+ import { Tool } from "@opencode/schema/tool"
+ import { Global } from "@opencode/util/global"
+@@ -84,17 +85,31 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
+ })
+ 
+ describe("plan plugin instructions", () => {
+-  it.effect("gives the plan agent its own enter and leave texts without replacing its prompt", () =>
++  it.effect("keeps mode headers stable across repeated switches", () =>
++    Effect.sync(() => {
++      const build = Agent.ID.make("build")
++      const base = { id: SessionMessage.ID.create(), time: { created: DateTime.makeUnsafe(1) } }
++      const user = SessionMessage.User.make({ ...base, type: "user", text: "hello" })
++      const select = (agent: Agent.ID) => SessionMessage.AgentSelected.make({ ...base, type: "agent-switched", agent })
++      const history = [user, select(plan), user, user]
++      const prior = modeHeaders(history, plan)
++      const next = modeHeaders([...history, select(build), user], build)
++      expect(next.slice(0, prior.length)).toEqual(prior)
++      expect(next.filter(Boolean)).toEqual([
++        "<system-reminder>Mode: BUILD</system-reminder>",
++        "<system-reminder>Mode: PLAN (changed from BUILD)</system-reminder>",
++        "<system-reminder>Mode: PLAN</system-reminder>",
++        "<system-reminder>Mode: BUILD (changed from PLAN)</system-reminder>",
++      ])
++    }),
++  )
++
++  it.effect("defines static mode rules without repeated Plan instructions", () =>
+     Effect.gen(function* () {
+       const { planAgent } = yield* run()
+       expect(planAgent.system).toBeUndefined()
+-      const instructions = planAgent.instructions
+-      if (typeof instructions !== "object") return yield* Effect.die("expected selected and unselected instructions")
+-      expect(instructions.selected).toContain("You are in Plan mode")
+-      expect(instructions.selected).toContain("Do not create or update plan files unless the user explicitly asks you to")
+-      expect(instructions.selected).toContain(planDirectory)
+-      expect(instructions.selected).toContain("Do not modify any other files")
+-      expect(instructions.unselected).toContain("You are no longer the Plan agent, so you are NO LONGER in Plan mode")
++      expect(planAgent.instructions).toBeUndefined()
++      expect(PlanPlugin.modes(home)).toContain(`explicitly requested plan files in ${planDirectory}`)
+     }),
+   )
+ })
