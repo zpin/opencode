@@ -113,6 +113,22 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
 }
 
+// A switch is a separate event in v2. After compaction the first retained step may precede any switch.
+export function modeHeaders(messages: ReadonlyArray<SessionMessage.Info>, current: Agent.ID) {
+  const first = messages.find((m) => m.type === "assistant" || m.type === "agent-switched")
+  let mode = first?.type === "agent-switched" ? (first.previous ?? "build") : (first?.agent ?? current)
+  let previous: string | undefined
+  return messages.map((message) => {
+    if (message.type === "agent-switched") mode = message.agent
+    if (message.type !== "user") return
+    const from = previous
+    previous = mode
+    if (mode !== "build" && mode !== "plan") return
+    const change = from !== mode && (from === "build" || from === "plan") ? ` (changed from ${from.toUpperCase()})` : ""
+    return `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`
+  })
+}
+
 export const baseTranscript = (input: {
   readonly agent: Agent.Info
   readonly model: SessionRunnerModel.Resolved
@@ -122,6 +138,13 @@ export const baseTranscript = (input: {
   readonly attachmentPaths?: AttachmentPaths
 }) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const modes =
+    input.initial.some((source) => source.key === "core/modes") ||
+    input.messages.some((m) => {
+      const sources = m.type === "system" && m.metadata?.instructionSources
+      return Array.isArray(sources) && sources.includes("core/modes")
+    })
+  const headers = modes ? modeHeaders(input.messages, input.agent.id) : []
   return {
     metadataKey,
     system: [
@@ -136,12 +159,23 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
-      ),
-    ),
+    messages: input.messages.flatMap((message, index) => {
+      const header = headers[index]
+      const items = toLLMMessages(
+        [message],
+        input.model.ref,
+        metadataKey,
+        input.attachmentPaths,
+        input.model.credentialID,
+      )
+      return items.map((item): SessionHookMessage.RequestMessage => {
+        const turn =
+          header && item.role === "user"
+            ? new UserMessage({ ...item, content: [TextPart.make(header), ...item.content] })
+            : item
+        return message.metadata === undefined || item.id !== message.id ? turn : { ...turn, metadata: message.metadata }
+      })
+    }),
   }
 }
 

@@ -4,6 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Global } from "@opencode/util/global"
 import { Location } from "../location.js"
+import { PlanPlugin } from "../plugin/plan.js"
 import { Instructions } from "./index.js"
 
 /** A session's working directory as the model writes it, when one is set. */
@@ -30,6 +31,12 @@ const layer = Layer.effect(
       load: (input) =>
         Effect.succeed(
           Instructions.combine([
+            Instructions.make({
+              key: Instructions.Key.make("core/modes"),
+              codec: Schema.toCodecJson(Schema.String),
+              read: Effect.succeed(PlanPlugin.modes(global.home)),
+              render: { initial: (rules) => rules, changed: (_, rules) => rules },
+            }),
             Instructions.make({
               key: Instructions.Key.make("core/date"),
               codec: Schema.toCodecJson(Schema.String),

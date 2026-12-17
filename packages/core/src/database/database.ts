@@ -64,13 +64,13 @@ function lockFor(filename: string) {
   return lock
 }
 
-export function layer(options: Options = { path: ":memory:" }) {
+export function layer(options: Options = { path: ":memory:" }, legacyCredentials = true) {
   return Layer.unwrap(
     Effect.gen(function* () {
       const provide = (filename: string) =>
         (filename === ":memory:"
           ? databaseLayer(Semaphore.make(1))
-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
+          : databaseLayer(Effect.succeed(lockFor(filename)), legacyCredentials)
         ).pipe(Layer.provide(sqliteLayer({ filename })))
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
