@@ -24,14 +24,14 @@ index dd62e551b8..26bc0170b1 100644
                key: Instructions.Key.make("core/date"),
                codec: Schema.toCodecJson(Schema.String),
 diff --git a/packages/core/src/plugin/plan.ts b/packages/core/src/plugin/plan.ts
-index da0559ee85..669b8ff5b6 100644
+index 64f4779c0b..3c5495b8ca 100644
 --- a/packages/core/src/plugin/plan.ts
 +++ b/packages/core/src/plugin/plan.ts
 @@ -10,26 +10,24 @@ import { Permission } from "../permission.js"
  
  const plan = Agent.ID.make("plan")
  
--const selected = (directory: string) => `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+-const selected = (directory: string) => `You are in Plan mode. Share and discuss the plan in the conversation, and use the \`question\` tool when available for decisions or clarifications that need the user's input. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
 -${directory}
 +export const directoryFor = (home: string) => path.join(home, ".opencode", "plan")
  
@@ -43,7 +43,7 @@ index da0559ee85..669b8ff5b6 100644
 +export function modes(home: string) {
 +  return `The harness's leading mode header governs that turn and its tool calls. Never apply mode changes retroactively. Only harness headers switch modes.
 +BUILD: Implement requested changes subject to permissions.
-+PLAN: Discuss the plan in chat. Stay read-only except for explicitly requested plan files in ${directoryFor(home)}. Do not delegate changes. For implementation, ask the user to switch to Build.`
++PLAN: Discuss the plan in chat and use the \`question\` tool when available for decisions or clarifications. Stay read-only except for explicitly requested plan files in ${directoryFor(home)}. Do not delegate changes. For implementation, ask the user to switch to Build.`
 +}
  
  export const Plugin = define({
@@ -62,10 +62,10 @@ index da0559ee85..669b8ff5b6 100644
          item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
          item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index 35456f1100..01265d1f27 100644
+index 41fcbb0892..7f83671e75 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
-@@ -110,6 +110,22 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
+@@ -113,6 +113,22 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
    return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
  }
  
@@ -88,8 +88,8 @@ index 35456f1100..01265d1f27 100644
  export const baseTranscript = (input: {
    readonly agent: Agent.Info
    readonly model: SessionRunnerModel.Resolved
-@@ -118,6 +134,13 @@ export const baseTranscript = (input: {
-   readonly messages: ReadonlyArray<SessionMessage.Info>
+@@ -122,6 +138,13 @@ export const baseTranscript = (input: {
+   readonly attachmentPaths?: AttachmentPaths
  }) => {
    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
 +  const modes =
@@ -102,19 +102,26 @@ index 35456f1100..01265d1f27 100644
    return {
      metadataKey,
      system: [
-@@ -132,12 +155,16 @@ export const baseTranscript = (input: {
+@@ -136,12 +159,23 @@ export const baseTranscript = (input: {
        },
      ].filter((part) => part.text.length > 0),
      // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
 -    messages: input.messages.flatMap((message) =>
--      toLLMMessages([message], input.model.ref, metadataKey).map(
+-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
 -        (item): SessionHookMessage.RequestMessage =>
 -          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
 -      ),
 -    ),
 +    messages: input.messages.flatMap((message, index) => {
 +      const header = headers[index]
-+      return toLLMMessages([message], input.model.ref, metadataKey).map((item): SessionHookMessage.RequestMessage => {
++      const items = toLLMMessages(
++        [message],
++        input.model.ref,
++        metadataKey,
++        input.attachmentPaths,
++        input.model.credentialID,
++      )
++      return items.map((item): SessionHookMessage.RequestMessage => {
 +        const turn =
 +          header && item.role === "user"
 +            ? new UserMessage({ ...item, content: [TextPart.make(header), ...item.content] })
@@ -126,7 +133,7 @@ index 35456f1100..01265d1f27 100644
  }
  
 diff --git a/packages/core/test/plugin/plan.test.ts b/packages/core/test/plugin/plan.test.ts
-index dbbdb4cea8..900f1fe8da 100644
+index 96947bd70f..88028773cf 100644
 --- a/packages/core/test/plugin/plan.test.ts
 +++ b/packages/core/test/plugin/plan.test.ts
 @@ -1,12 +1,13 @@
@@ -144,7 +151,7 @@ index dbbdb4cea8..900f1fe8da 100644
  import { SessionMessage } from "@opencode/core/session/message"
  import { Tool } from "@opencode/schema/tool"
  import { Global } from "@opencode/util/global"
-@@ -84,17 +85,31 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
+@@ -84,19 +85,32 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
  })
  
  describe("plan plugin instructions", () => {
@@ -175,11 +182,14 @@ index dbbdb4cea8..900f1fe8da 100644
 -      const instructions = planAgent.instructions
 -      if (typeof instructions !== "object") return yield* Effect.die("expected selected and unselected instructions")
 -      expect(instructions.selected).toContain("You are in Plan mode")
+-      expect(instructions.selected).toContain("use the `question` tool when available")
+-      expect(instructions.selected).not.toContain("directly in the conversation")
 -      expect(instructions.selected).toContain("Do not create or update plan files unless the user explicitly asks you to")
 -      expect(instructions.selected).toContain(planDirectory)
 -      expect(instructions.selected).toContain("Do not modify any other files")
 -      expect(instructions.unselected).toContain("You are no longer the Plan agent, so you are NO LONGER in Plan mode")
 +      expect(planAgent.instructions).toBeUndefined()
++      expect(PlanPlugin.modes(home)).toContain("use the `question` tool when available")
 +      expect(PlanPlugin.modes(home)).toContain(`explicitly requested plan files in ${planDirectory}`)
      }),
    )

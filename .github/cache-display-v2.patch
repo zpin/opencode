@@ -1,16 +1,17 @@
 diff --git a/packages/tui/src/feature-plugins/sidebar/context.tsx b/packages/tui/src/feature-plugins/sidebar/context.tsx
-index 3ea5af7b35..a23f0f0ce9 100644
+index f355eb0c36..f983413562 100644
 --- a/packages/tui/src/feature-plugins/sidebar/context.tsx
 +++ b/packages/tui/src/feature-plugins/sidebar/context.tsx
-@@ -1,3 +1,4 @@
-+import type { TokenUsageInfo } from "@opencode/client"
+@@ -1,4 +1,5 @@
  import { Plugin } from "@opencode/plugin/tui"
++import { SessionTurn } from "@opencode/util/session-turn"
  import { createMemo, Show } from "solid-js"
  import { contextUsage } from "../../util/session"
-@@ -12,13 +13,34 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
-   const msg = createMemo(() => props.context.data.session.message.list(props.sessionID))
-   const session = createMemo(() => props.context.data.session.get(props.sessionID))
-   const cost = createMemo(() => props.context.data.session.cost(props.sessionID))
+ 
+@@ -17,13 +18,33 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
+     if (!info || info.parentID) return 0
+     return Math.max(0, cost() - (info.cost ?? 0))
+   })
 +  const cache = createMemo(() => {
 +    const messages = msg()
 +    const boundary = session()?.revert?.messageID
@@ -20,17 +21,16 @@ index 3ea5af7b35..a23f0f0ce9 100644
 +    if (start < 0) return
 +    const steps = messages.slice(start + 1, end).flatMap((m) => {
 +      if (m.type !== "assistant" || !m.tokens) return []
-+      const { input, cache } = m.tokens
-+      return input + cache.read + cache.write > 0 ? [m.tokens] : []
++      const percent = SessionTurn.cacheHitPercent(m.tokens)
++      return percent === undefined ? [] : [{ percent, tokens: m.tokens }]
 +    })
 +    const latest = steps.at(-1)
-+    if (latest) return { first: steps[0], latest }
++    if (latest) return { first: steps[0].percent, latest: latest.percent, tokens: latest.tokens }
 +  })
 +
-+  function rate({ input, cache }: TokenUsageInfo) {
-+    const percent = (100 * cache.read) / (input + cache.read + cache.write)
++  function rate(percent: number) {
 +    const status = percent >= 90 ? "success" : percent >= 50 ? "warning" : "error"
-+    return <span style={{ fg: theme.text.feedback[status].base }}>{percent.toFixed(1)}%</span>
++    return <span style={{ fg: theme.text.feedback[status].base }}>{percent}%</span>
 +  }
  
    const state = createMemo(() =>
@@ -43,9 +43,18 @@ index 3ea5af7b35..a23f0f0ce9 100644
        <box>
          <text fg={theme.text.base}>
            <b>Context</b>
-@@ -36,6 +58,20 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
-         <Show when={cost() > 0}>
-           <text fg={theme.text.muted}>{money.format(cost())} spent</text>
+@@ -35,7 +56,7 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
+               <Show when={value().percent !== undefined}>
+                 <text fg={theme.text.muted}>{value().percent}% used</text>
+               </Show>
+-              <Show when={value().cacheHitPercent !== undefined}>
++              <Show when={value().cacheHitPercent !== undefined && (!cache() || value().coldStart)}>
+                 <text fg={theme.text.muted}>
+                   {value().coldStart ? "cold start · 0% cached" : `${value().cacheHitPercent}% cached`}
+                 </text>
+@@ -49,6 +70,20 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
+             <text fg={theme.text.muted}>{money.format(subagentCost())} subagents</text>
+           </Show>
          </Show>
 +        <Show when={cache()}>
 +          {(usage) => (
@@ -55,9 +64,9 @@ index 3ea5af7b35..a23f0f0ce9 100644
 +              </text>
 +              <text fg={theme.text.muted}>Turn start: {rate(usage().first)}</text>
 +              <text fg={theme.text.muted}>Latest: {rate(usage().latest)}</text>
-+              <text fg={theme.text.muted}>{usage().latest.cache.read.toLocaleString()} read</text>
-+              <text fg={theme.text.muted}>{usage().latest.cache.write.toLocaleString()} write</text>
-+              <text fg={theme.text.muted}>{usage().latest.input.toLocaleString()} uncached</text>
++              <text fg={theme.text.muted}>{usage().tokens.cache.read.toLocaleString()} read</text>
++              <text fg={theme.text.muted}>{usage().tokens.cache.write.toLocaleString()} write</text>
++              <text fg={theme.text.muted}>{usage().tokens.input.toLocaleString()} uncached</text>
 +            </box>
 +          )}
 +        </Show>
