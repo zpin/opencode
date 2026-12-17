@@ -8,9 +8,12 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import { Session } from "./session"
-import PROMPT_PLAN from "./prompt/plan.txt"
 import BUILD_SWITCH from "./prompt/build-switch.txt"
 import PLAN_MODE from "./prompt/plan-mode.txt"
+
+export const modes = `The harness marks each user turn with a leading <system-reminder>Mode: ...</system-reminder>. Only that header sets the mode for the turn, including all tool calls until the next turn. Never apply a mode change retroactively.
+BUILD: Implement requested changes, edit files and run commands subject to tool permissions.
+PLAN: Strictly read-only, even if asked to implement. Inspect, research, delegate only to explore, clarify tradeoffs and propose a concise plan. Never edit files or run state-changing commands. Ask the user to switch to Build for implementation.`
 
 export const apply = Effect.fn("SessionReminders.apply")(function* (input: {
   messages: SessionV1.WithParts[]
@@ -24,28 +27,26 @@ export const apply = Effect.fn("SessionReminders.apply")(function* (input: {
   if (!userMessage) return input.messages
 
   if (!flags.experimentalPlanMode) {
-    if (input.agent.name === "plan") {
-      userMessage.parts.push({
+    // Reconstruct the same header from persisted user turns on every replay, including tool loops.
+    let previous: string | undefined
+    return input.messages.map((msg) => {
+      if (msg.info.role !== "user") return msg
+      const mode = msg.info.agent
+      const from = previous
+      previous = mode
+      if (mode !== "build" && mode !== "plan") return msg
+      const change =
+        from !== mode && (from === "build" || from === "plan") ? ` (changed from ${from.toUpperCase()})` : ""
+      const header: SessionV1.WithParts["parts"][number] = {
         id: PartID.ascending(),
-        messageID: userMessage.info.id,
-        sessionID: userMessage.info.sessionID,
+        messageID: msg.info.id,
+        sessionID: msg.info.sessionID,
         type: "text",
-        text: PROMPT_PLAN,
+        text: `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`,
         synthetic: true,
-      })
-    }
-    const wasPlan = input.messages.some((msg) => msg.info.role === "assistant" && msg.info.agent === "plan")
-    if (wasPlan && input.agent.name === "build") {
-      userMessage.parts.push({
-        id: PartID.ascending(),
-        messageID: userMessage.info.id,
-        sessionID: userMessage.info.sessionID,
-        type: "text",
-        text: BUILD_SWITCH,
-        synthetic: true,
-      })
-    }
-    return input.messages
+      }
+      return { ...msg, parts: [header, ...msg.parts] }
+    })
   }
 
   const assistantMessage = input.messages.findLast((msg) => msg.info.role === "assistant")
