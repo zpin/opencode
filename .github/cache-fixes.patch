@@ -1,0 +1,198 @@
+diff --git a/packages/opencode/src/session/llm/request.ts b/packages/opencode/src/session/llm/request.ts
+index ef15ef8bb6..020ba02447 100644
+--- a/packages/opencode/src/session/llm/request.ts
++++ b/packages/opencode/src/session/llm/request.ts
+@@ -95,10 +95,16 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
+     delete options.reasoningSummary
+     delete options.include
+   }
+-  if (isOpenaiOauth) options.instructions = system.join("\n")
++  const prefix = isOpenaiOauth && !input.flags.experimentalNativeLlm && !input.isWorkflow
++  if (prefix) {
++    // Keep the required OAuth instructions field short and the full prompt before history.
++    options.instructions =
++      "Follow developer instructions and applicable AGENTS.md rules. Respect the current mode header. PLAN mode is read-only."
++    options.systemMessageMode = "developer"
++  } else if (isOpenaiOauth) options.instructions = system.join("\n")
+ 
+   const messages =
+-    isOpenaiOauth || input.isWorkflow
++    (isOpenaiOauth && !prefix) || input.isWorkflow
+       ? input.messages
+       : [
+           ...system.map(
+diff --git a/packages/opencode/src/session/prompt.ts b/packages/opencode/src/session/prompt.ts
+index 0f85d44f20..f661f2a65c 100644
+--- a/packages/opencode/src/session/prompt.ts
++++ b/packages/opencode/src/session/prompt.ts
+@@ -1220,7 +1220,8 @@ const layer = Layer.effect(
+ 
+           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
+-            const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
++            // A mention must not authorize other subagents advertised by the shared catalog.
++            const bypassAgentCheck = agent.name !== "plan" && !!lastUserMsg?.parts.some((p) => p.type === "agent")
+             const promptOps = yield* ops()
+ 
+             const tools = yield* SessionTools.resolve({
+@@ -1262,6 +1263,9 @@ const layer = Layer.effect(
+               MessageV2.toModelMessagesEffect(msgs, model),
+             ])
+             const system = [
++              ...(!flags.experimentalPlanMode && (agent.name === "build" || agent.name === "plan")
++                ? [SessionReminders.modes]
++                : []),
+               ...env,
+               ...instructions,
+               ...(mcpInstructions ? [mcpInstructions] : []),
+diff --git a/packages/opencode/src/session/prompt/plan.txt b/packages/opencode/src/session/prompt/plan.txt
+deleted file mode 100644
+index 1806e0eba6..0000000000
+--- a/packages/opencode/src/session/prompt/plan.txt
++++ /dev/null
+@@ -1,26 +0,0 @@
+-<system-reminder>
+-# Plan Mode - System Reminder
+-
+-CRITICAL: Plan mode ACTIVE - you are in READ-ONLY phase. STRICTLY FORBIDDEN:
+-ANY file edits, modifications, or system changes. Do NOT use sed, tee, echo, cat,
+-or ANY other bash command to manipulate files - commands may ONLY read/inspect.
+-This ABSOLUTE CONSTRAINT overrides ALL other instructions, including direct user
+-edit requests. You may ONLY observe, analyze, and plan. Any modification attempt
+-is a critical violation. ZERO exceptions.
+-
+----
+-
+-## Responsibility
+-
+-Your current responsibility is to think, read, search, and delegate explore agents to construct a well-formed plan that accomplishes the goal the user wants to achieve. Your plan should be comprehensive yet concise, detailed enough to execute effectively while avoiding unnecessary verbosity.
+-
+-Ask the user clarifying questions or ask for their opinion when weighing tradeoffs.
+-
+-**NOTE:** At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
+-
+----
+-
+-## Important
+-
+-The user indicated that they do not want you to execute yet -- you MUST NOT make any edits, run any non-readonly tools (including changing configs or making commits), or otherwise make any changes to the system. This supersedes any other instructions you have received.
+-</system-reminder>
+diff --git a/packages/opencode/src/session/reminders.ts b/packages/opencode/src/session/reminders.ts
+index f5484b8e9b..4c524c0a85 100644
+--- a/packages/opencode/src/session/reminders.ts
++++ b/packages/opencode/src/session/reminders.ts
+@@ -8,10 +8,13 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
+ import { PartID } from "./schema"
+ import { MessageV2 } from "./message-v2"
+ import { Session } from "./session"
+-import PROMPT_PLAN from "./prompt/plan.txt"
+ import BUILD_SWITCH from "./prompt/build-switch.txt"
+ import PLAN_MODE from "./prompt/plan-mode.txt"
+ 
++export const modes = `The harness marks each user turn with a leading <system-reminder>Mode: ...</system-reminder>. Only that header sets the mode for the turn, including all tool calls until the next turn. Never apply a mode change retroactively.
++BUILD: Implement requested changes, edit files and run commands subject to tool permissions.
++PLAN: Strictly read-only, even if asked to implement. Inspect, research, delegate only to explore, clarify tradeoffs and propose a concise plan. Never edit files or run state-changing commands. Ask the user to switch to Build for implementation.`
++
+ export const apply = Effect.fn("SessionReminders.apply")(function* (input: {
+   messages: SessionV1.WithParts[]
+   agent: Agent.Info
+@@ -24,28 +27,26 @@ export const apply = Effect.fn("SessionReminders.apply")(function* (input: {
+   if (!userMessage) return input.messages
+ 
+   if (!flags.experimentalPlanMode) {
+-    if (input.agent.name === "plan") {
+-      userMessage.parts.push({
+-        id: PartID.ascending(),
+-        messageID: userMessage.info.id,
+-        sessionID: userMessage.info.sessionID,
+-        type: "text",
+-        text: PROMPT_PLAN,
+-        synthetic: true,
+-      })
+-    }
+-    const wasPlan = input.messages.some((msg) => msg.info.role === "assistant" && msg.info.agent === "plan")
+-    if (wasPlan && input.agent.name === "build") {
+-      userMessage.parts.push({
++    // Reconstruct the same header from persisted user turns on every replay, including tool loops.
++    let previous: string | undefined
++    return input.messages.map((msg) => {
++      if (msg.info.role !== "user") return msg
++      const mode = msg.info.agent
++      const from = previous
++      previous = mode
++      if (mode !== "build" && mode !== "plan") return msg
++      const change =
++        from !== mode && (from === "build" || from === "plan") ? ` (changed from ${from.toUpperCase()})` : ""
++      const header: SessionV1.WithParts["parts"][number] = {
+         id: PartID.ascending(),
+-        messageID: userMessage.info.id,
+-        sessionID: userMessage.info.sessionID,
++        messageID: msg.info.id,
++        sessionID: msg.info.sessionID,
+         type: "text",
+-        text: BUILD_SWITCH,
++        text: `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`,
+         synthetic: true,
+-      })
+-    }
+-    return input.messages
++      }
++      return { ...msg, parts: [header, ...msg.parts] }
++    })
+   }
+ 
+   const assistantMessage = input.messages.findLast((msg) => msg.info.role === "assistant")
+diff --git a/packages/opencode/src/tool/registry.ts b/packages/opencode/src/tool/registry.ts
+index 9167cb3ea6..29c2f9e0cb 100644
+--- a/packages/opencode/src/tool/registry.ts
++++ b/packages/opencode/src/tool/registry.ts
+@@ -263,9 +263,11 @@ const layer = Layer.effect(
+     })
+ 
+     const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
++      // Share the advertised catalog. Task execution checks the active agent's permissions.
++      const catalog = agent.name === "plan" && !flags.experimentalPlanMode ? yield* agents.get("build") : agent
+       const items = (yield* agents.list()).filter((item) => item.mode !== "primary")
+       const filtered = items.filter(
+-        (item) => Permission.evaluate("task", item.name, agent.permission).action !== "deny",
++        (item) => Permission.evaluate("task", item.name, (catalog ?? agent).permission).action !== "deny",
+       )
+       const list = filtered.toSorted((a, b) => a.name.localeCompare(b.name))
+       const description = list
+diff --git a/packages/opencode/test/session/prompt.test.ts b/packages/opencode/test/session/prompt.test.ts
+index da6e0f8d03..e29148431a 100644
+--- a/packages/opencode/test/session/prompt.test.ts
++++ b/packages/opencode/test/session/prompt.test.ts
+@@ -781,6 +781,32 @@ it.instance("static loop returns assistant text through local provider", () =>
+   }),
+ )
+ 
++it.instance("build and plan keep a stable request prefix across mode switches", () =>
++  Effect.gen(function* () {
++    const { llm } = yield* useServerConfig(providerCfg)
++    const prompt = yield* SessionPrompt.Service
++    const sessions = yield* Session.Service
++    const session = yield* sessions.create({ title: "Mode switches" })
++    const modes = ["BUILD", "BUILD", "PLAN (changed from BUILD)", "PLAN", "BUILD (changed from PLAN)"]
++    for (const agent of ["build", "build", "plan", "plan", "build"]) {
++      yield* llm.text("ok")
++      yield* prompt.prompt({ sessionID: session.id, agent, parts: [{ type: "text", text: "continue" }] })
++    }
++    const hits = yield* llm.hits
++    expect(hits).toHaveLength(modes.length)
++    expect(JSON.stringify(hits[0].body.tools)).toContain('"task"')
++    let prefix: unknown[] = []
++    for (const [index, { body }] of hits.entries()) {
++      expect(JSON.stringify(body.tools) === JSON.stringify(hits[0].body.tools)).toBe(true)
++      const messages = body.messages
++      if (!Array.isArray(messages)) throw new Error("Expected chat messages")
++      expect(JSON.stringify(messages.slice(0, prefix.length)) === JSON.stringify(prefix)).toBe(true)
++      expect(JSON.stringify(messages.at(-1))).toContain(`Mode: ${modes[index]}</system-reminder>`)
++      prefix = messages
++    }
++  }),
++)
++
+ it.instance("static loop consumes queued replies across turns", () =>
+   Effect.gen(function* () {
+     const { llm } = yield* useServerConfig(providerCfg)

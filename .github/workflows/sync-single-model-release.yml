@@ -81,6 +81,8 @@ jobs:
           if [[ $MAJOR == 1 ]]; then
             git cherry-pick --no-edit origin/shared-model-selection
             git show "$GITHUB_SHA:.github/pii-ranges.patch" | git apply --index
+            git show "$GITHUB_SHA:.github/cache-display.patch" | git apply --index
+            git show "$GITHUB_SHA:.github/cache-fixes.patch" | git apply --index
           else
             git show "$GITHUB_SHA:.github/opencode2.patch" | git apply --index
           fi
@@ -125,6 +127,9 @@ jobs:
         run: |
           bun run --cwd packages/tui test test/context/local.test.ts
           bun run --cwd packages/tui typecheck
+          if [[ $MAJOR == 1 ]]; then
+            bun test --cwd packages/opencode test/session/prompt.test.ts -t 'stable request prefix'
+          fi
 
       - name: Build Linux binaries
         if: steps.release.outputs.exists != 'true'
