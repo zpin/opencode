@@ -248,9 +248,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         return { providerID: selection.providerID, modelID: selection.modelID }
       })
 
+      function modelKey(id: string) {
+        return id === "plan" ? "build" : id
+      }
+
       function locationAgentKey(agentID: string) {
         const ref = location.ref ?? data.location.default()
-        return `${JSON.stringify([ref.directory, ref.workspaceID])}:${agentID}`
+        return `${JSON.stringify([ref.directory, ref.workspaceID])}:${modelKey(agentID)}`
       }
 
       function preferredSelection(model: ModelPreferenceModel): ModelSelection {
@@ -285,8 +289,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (!current) return
         const session = data.session.get(sessionID)
         const selected =
-          selectionState.selectionBySessionAgent[sessionID]?.[current.id] ??
-          (!session?.agent || session.agent === current.id ? durableSelection(sessionID) : undefined)
+          selectionState.selectionBySessionAgent[sessionID]?.[modelKey(current.id)] ??
+          (!session?.agent || modelKey(session.agent) === modelKey(current.id) ? durableSelection(sessionID) : undefined)
         if (selected) {
           const info = models()?.find((item) => item.providerID === selected.providerID && item.id === selected.modelID)
           return {
@@ -302,7 +306,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       function setSessionSelection(sessionID: string, agentID: string, selection: ModelSelection | undefined) {
         setSelectionState("selectionBySessionAgent", sessionID, {
           ...selectionState.selectionBySessionAgent[sessionID],
-          [agentID]: selection,
+          [modelKey(agentID)]: selection,
         })
       }
 
@@ -314,7 +318,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         setSessionSelection(
           sessionID,
           current.id,
-          (!session?.agent || session.agent === current.id) &&
+          (!session?.agent || modelKey(session.agent) === modelKey(current.id)) &&
             durable &&
             selectionKey(durable) === selectionKey(selection)
             ? undefined
@@ -353,7 +357,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           agent.current()?.id !== expected.agentID
         )
           return
-        const draft = selectionState.selectionBySessionAgent[sessionID]?.[expected.agentID]
+        const draft = selectionState.selectionBySessionAgent[sessionID]?.[modelKey(expected.agentID)]
         if (draft && selectionKey(draft) === expected.selection)
           setSessionSelection(sessionID, expected.agentID, undefined)
       }
