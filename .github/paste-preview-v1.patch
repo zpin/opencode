@@ -1,0 +1,23 @@
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1205,6 +1205,19 @@
+         draft.extmarkToPartIndex.set(extmarkId, partIndex)
+       }),
+     )
++    setCursorVersion((value) => value + 1)
+   }
++
++  function pastedText(id: number) {
++    const index = store.extmarkToPartIndex.get(id)
++    const part = index === undefined ? undefined : store.prompt.parts[index]
++    return part?.type === "text" ? part.text : undefined
++  }
++
++  useBindings(() => ({
++    target: inputTarget,
++    enabled: !props.disabled && !!pastePreview()?.removable,
++    bindings: [{ key: "backspace", desc: "Remove paste", group: "Prompt", cmd: removePaste }],
++  }))
+ 
+   async function pasteInputText(text: string) {

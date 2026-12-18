@@ -88,6 +88,8 @@ jobs:
             git show "$GITHUB_SHA:.github/cache-display-v2.patch" | git apply --index
             git show "$GITHUB_SHA:.github/mode-headers-v2.patch" | git apply --index
           fi
+          git show "$GITHUB_SHA:.github/paste-preview.patch" | git apply --index
+          git show "$GITHUB_SHA:.github/paste-preview-v$MAJOR.patch" | git apply --index
           git commit -m "Apply dev-env customizations for v$MAJOR"
 
       - name: Resolve patched release
@@ -132,6 +134,7 @@ jobs:
           if [[ $MAJOR == 1 ]]; then
             bun test --cwd packages/opencode test/session/prompt.test.ts -t 'stable request prefix'
           else
+            bun run --cwd packages/tui test test/prompt-paste.test.tsx
             bun test --cwd packages/core test/plugin/plan.test.ts
           fi
 

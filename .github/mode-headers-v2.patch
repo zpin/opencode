@@ -61,11 +61,20 @@ index 64f4779c0b..3c5495b8ca 100644
          item.permissions.push({ action: "question", resource: "*", effect: "allow" })
          item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
          item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
+diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
+--- a/packages/core/src/session/context.ts
++++ b/packages/core/src/session/context.ts
+@@ -315,5 +315,5 @@
+       const agent = yield* selectAgent(session)
+       const loaded = yield* primary(session, agent)
+       if (loaded.messages[0]?.id !== checkpoint) return
+-      return SessionModelRequest.replay(loaded).messages
++      return SessionModelRequest.replay({ ...loaded, agent: agent.info }).messages
+     })
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index 41fcbb0892..7f83671e75 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
-@@ -113,6 +113,22 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
+@@ -113,6 +113,24 @@
    return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
  }
  
@@ -85,12 +94,13 @@ index 41fcbb0892..7f83671e75 100644
 +  })
 +}
 +
- export const baseTranscript = (input: {
-   readonly agent: Agent.Info
+ interface History {
++  readonly agent: Agent.Info
++  readonly initial: ReadonlyArray<Instructions.Rendered>
    readonly model: SessionRunnerModel.Resolved
-@@ -122,6 +138,13 @@ export const baseTranscript = (input: {
-   readonly attachmentPaths?: AttachmentPaths
- }) => {
+   readonly messages: ReadonlyArray<SessionMessage.Info>
+@@ -121,14 +139,32 @@
+ export const replay = (input: History) => {
    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
 +  const modes =
 +    input.initial.some((source) => source.key === "core/modes") ||
@@ -101,10 +111,6 @@ index 41fcbb0892..7f83671e75 100644
 +  const headers = modes ? modeHeaders(input.messages, input.agent.id) : []
    return {
      metadataKey,
-     system: [
-@@ -136,12 +159,23 @@ export const baseTranscript = (input: {
-       },
-     ].filter((part) => part.text.length > 0),
      // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
 -    messages: input.messages.flatMap((message) =>
 -      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
@@ -132,6 +138,16 @@ index 41fcbb0892..7f83671e75 100644
    }
  }
  
+@@ -135,8 +171,6 @@
+ export const baseTranscript = (
+   input: History & {
+-    readonly agent: Agent.Info
+     readonly tools: Tool.Snapshot
+-    readonly initial: ReadonlyArray<Instructions.Rendered>
+   },
+ ) => {
+   return {
+     ...replay(input),
 diff --git a/packages/core/test/plugin/plan.test.ts b/packages/core/test/plugin/plan.test.ts
 index 96947bd70f..88028773cf 100644
 --- a/packages/core/test/plugin/plan.test.ts
