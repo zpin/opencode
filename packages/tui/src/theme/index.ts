@@ -882,6 +882,10 @@ function getSyntaxRules(theme: Theme) {
       },
     },
     {
+      scope: ["markup.pii.local.restored"],
+      style: { foreground: theme.warning, underline: true },
+    },
+    {
       scope: ["markup.link"],
       style: {
         foreground: theme.markdownLink,
