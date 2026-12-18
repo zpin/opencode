@@ -315,7 +315,7 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       const loaded = yield* primary(session, agent)
       if (loaded.messages[0]?.id !== checkpoint) return
-      return SessionModelRequest.replay(loaded).messages
+      return SessionModelRequest.replay({ ...loaded, agent: agent.info }).messages
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {

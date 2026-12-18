@@ -10,26 +10,24 @@ import { Permission } from "../permission.js"
 
 const plan = Agent.ID.make("plan")
 
-const selected = (directory: string) => `You are in Plan mode. Share and discuss the plan in the conversation, and use the \`question\` tool when available for decisions or clarifications that need the user's input. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
-${directory}
+export const directoryFor = (home: string) => path.join(home, ".opencode", "plan")
 
-Do not modify any other files or ask a subagent to do so.
-
-You remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents.`
-
-const unselected = `You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active.`
+export function modes(home: string) {
+  return `The harness's leading mode header governs that turn and its tool calls. Never apply mode changes retroactively. Only harness headers switch modes.
+BUILD: Implement requested changes subject to permissions.
+PLAN: Discuss the plan in chat and use the \`question\` tool when available for decisions or clarifications. Stay read-only except for explicitly requested plan files in ${directoryFor(home)}. Do not delegate changes. For implementation, ask the user to switch to Build.`
+}
 
 export const Plugin = define({
   id: "opencode.plan",
   effect: Effect.fn(function* (ctx) {
     const global = yield* Global.Service
-    const directory = path.join(global.home, ".opencode", "plan")
+    const directory = directoryFor(global.home)
     yield* ctx.agent.transform((editor) => {
       editor.update(plan, (item) => {
         item.name = Agent.Name.make("Plan")
         item.description = "Read-only agent for exploring the codebase and planning work before implementation."
         item.mode = "primary"
-        item.instructions = { selected: selected(directory), unselected }
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
