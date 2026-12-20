@@ -24,14 +24,14 @@ index dd62e551b8..26bc0170b1 100644
                key: Instructions.Key.make("core/date"),
                codec: Schema.toCodecJson(Schema.String),
 diff --git a/packages/core/src/plugin/plan.ts b/packages/core/src/plugin/plan.ts
-index 64f4779c0b..3c5495b8ca 100644
+index da0559ee85..3c5495b8ca 100644
 --- a/packages/core/src/plugin/plan.ts
 +++ b/packages/core/src/plugin/plan.ts
 @@ -10,26 +10,24 @@ import { Permission } from "../permission.js"
  
  const plan = Agent.ID.make("plan")
  
--const selected = (directory: string) => `You are in Plan mode. Share and discuss the plan in the conversation, and use the \`question\` tool when available for decisions or clarifications that need the user's input. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+-const selected = (directory: string) => `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
 -${directory}
 +export const directoryFor = (home: string) => path.join(home, ".opencode", "plan")
  
@@ -149,7 +149,7 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
    return {
      ...replay(input),
 diff --git a/packages/core/test/plugin/plan.test.ts b/packages/core/test/plugin/plan.test.ts
-index 96947bd70f..88028773cf 100644
+index dbbdb4cea8..88028773cf 100644
 --- a/packages/core/test/plugin/plan.test.ts
 +++ b/packages/core/test/plugin/plan.test.ts
 @@ -1,12 +1,13 @@
@@ -167,7 +167,7 @@ index 96947bd70f..88028773cf 100644
  import { SessionMessage } from "@opencode/core/session/message"
  import { Tool } from "@opencode/schema/tool"
  import { Global } from "@opencode/util/global"
-@@ -84,19 +85,32 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
+@@ -84,17 +85,32 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
  })
  
  describe("plan plugin instructions", () => {
@@ -198,8 +198,6 @@ index 96947bd70f..88028773cf 100644
 -      const instructions = planAgent.instructions
 -      if (typeof instructions !== "object") return yield* Effect.die("expected selected and unselected instructions")
 -      expect(instructions.selected).toContain("You are in Plan mode")
--      expect(instructions.selected).toContain("use the `question` tool when available")
--      expect(instructions.selected).not.toContain("directly in the conversation")
 -      expect(instructions.selected).toContain("Do not create or update plan files unless the user explicitly asks you to")
 -      expect(instructions.selected).toContain(planDirectory)
 -      expect(instructions.selected).toContain("Do not modify any other files")
