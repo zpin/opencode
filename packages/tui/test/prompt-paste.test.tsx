@@ -43,6 +43,20 @@ async function promptApp(seed?: PromptInfo) {
   return { setup, prompted: prompted.promise, text: () => setup.renderer.currentFocusedEditor?.plainText }
 }
 
+test("paste preview follows the cursor and Backspace removes only the paste", async () => {
+  const { setup, text } = await promptApp()
+  await using _ = setup
+  await setup.mockInput.typeText("keep ")
+  await setup.mockInput.pasteBracketedText("FIRST\nSECOND\nTHIRD\nHIDDEN")
+  await setup.waitForFrame((frame) => frame.includes("FIRST") && !frame.includes("HIDDEN"))
+  await setup.mockInput.typeText("x")
+  await setup.waitForFrame((frame) => !frame.includes("FIRST"))
+  setup.mockInput.pressArrow("left")
+  await setup.waitForFrame((frame) => frame.includes("FIRST"))
+  setup.mockInput.pressBackspace()
+  await setup.waitFor(() => text() === "keep x")
+})
+
 test.each(["whole", "fragment"])("undo submits the restored %s paste chip", async (kind) => {
   const { setup, prompted, text } = await promptApp()
   await using _ = setup
@@ -50,7 +64,7 @@ test.each(["whole", "fragment"])("undo submits the restored %s paste chip", asyn
   await setup.mockInput.pasteBracketedText(pasted)
   await setup.waitFor(() => text() === "[Pasted ~4 lines] ")
   if (kind === "fragment") {
-    setup.mockInput.pressBackspace() // Remove the space after the chip.
+    setup.mockInput.pressBackspace({ shift: true }) // Remove the space after the chip.
     setup.mockInput.pressKey("w", { ctrl: true }) // Leave a fragment of the chip.
   }
   setup.mockInput.pressKey("u", { ctrl: true })
