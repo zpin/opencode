@@ -781,6 +781,32 @@ it.instance("static loop returns assistant text through local provider", () =>
   }),
 )
 
+it.instance("build and plan keep a stable request prefix across mode switches", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ title: "Mode switches" })
+    const modes = ["BUILD", "BUILD", "PLAN (mode changed this turn)", "PLAN", "BUILD (mode changed this turn)"]
+    for (const agent of ["build", "build", "plan", "plan", "build"]) {
+      yield* llm.text("ok")
+      yield* prompt.prompt({ sessionID: session.id, agent, parts: [{ type: "text", text: "continue" }] })
+    }
+    const hits = yield* llm.hits
+    expect(hits).toHaveLength(modes.length)
+    expect(JSON.stringify(hits[0].body.tools)).toContain('"task"')
+    let prefix: unknown[] = []
+    for (const [index, { body }] of hits.entries()) {
+      expect(JSON.stringify(body.tools) === JSON.stringify(hits[0].body.tools)).toBe(true)
+      const messages = body.messages
+      if (!Array.isArray(messages)) throw new Error("Expected chat messages")
+      expect(JSON.stringify(messages.slice(0, prefix.length)) === JSON.stringify(prefix)).toBe(true)
+      expect(JSON.stringify(messages.at(-1))).toContain(`Mode: ${modes[index]}</system-reminder>`)
+      prefix = messages
+    }
+  }),
+)
+
 it.instance("static loop consumes queued replies across turns", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)

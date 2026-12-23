@@ -326,7 +326,7 @@ export interface Hooks {
   ) => Promise<void>
   "experimental.text.complete"?: (
     input: { sessionID: string; messageID: string; partID: string },
-    output: { text: string },
+    output: { text: string; piiRanges?: { start: number; end: number }[] },
   ) => Promise<void>
   /**
    * Modify tool definitions (description and parameters) sent to LLM
