@@ -89,7 +89,7 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
 +    const from = previous
 +    previous = mode
 +    if (mode !== "build" && mode !== "plan") return
-+    const change = from !== mode && (from === "build" || from === "plan") ? ` (changed from ${from.toUpperCase()})` : ""
++    const change = from !== mode && (from === "build" || from === "plan") ? " (mode changed this turn)" : ""
 +    return `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`
 +  })
 +}
@@ -184,9 +184,9 @@ index dbbdb4cea8..88028773cf 100644
 +      expect(next.slice(0, prior.length)).toEqual(prior)
 +      expect(next.filter(Boolean)).toEqual([
 +        "<system-reminder>Mode: BUILD</system-reminder>",
-+        "<system-reminder>Mode: PLAN (changed from BUILD)</system-reminder>",
++        "<system-reminder>Mode: PLAN (mode changed this turn)</system-reminder>",
 +        "<system-reminder>Mode: PLAN</system-reminder>",
-+        "<system-reminder>Mode: BUILD (changed from PLAN)</system-reminder>",
++        "<system-reminder>Mode: BUILD (mode changed this turn)</system-reminder>",
 +      ])
 +    }),
 +  )
