@@ -1,6 +1,7 @@
 import {
   CodeRenderable,
   StyledText,
+  TextAttributes,
   TextRenderable,
   TextTableRenderable,
   type ChunkRenderContext,
@@ -146,7 +147,7 @@ export function FindBar(props: {
  * matches into its paragraphs, headings, table cells and code blocks. The part counts its matches
  * in what it shows, not in its source, and reports the count: the Nth match is the Nth one shown.
  */
-export function useFindHighlight(part: () => FindPart) {
+export function useFindHighlight(part: () => FindPart & { pii?: Map<string, string> }) {
   const ctx = use()
   const theme = useTheme()
   let markdown: MarkdownRenderable | undefined
@@ -168,10 +169,27 @@ export function useFindHighlight(part: () => FindPart) {
     bg: theme.find.background.current,
   })
 
+  function restore<T extends { text: string; attributes?: number }>(chunks: T[]) {
+    const values = part().pii
+    if (!values?.size || !chunks.some((chunk) => /[\ue000-\uf8ff]/.test(chunk.text))) return chunks
+    return chunks.flatMap((chunk) =>
+      chunk.text.split(/([\ue000-\uf8ff])/).filter(Boolean).map((text) => {
+        const value = values.get(text)
+        if (value === undefined) return { ...chunk, text }
+        return {
+          ...chunk,
+          text: value,
+          fg: theme.text.feedback.warning.base,
+          attributes: (chunk.attributes ?? 0) | TextAttributes.UNDERLINE,
+        }
+      }),
+    )
+  }
+
   // Paragraphs, headings and table cells, after session links. Once the blocks are written, the
   // part counts what it shows and marks the current match.
   const prose: MarkdownInlineHook = (spans, context) => {
-    const linked = links ? links(spans, context) : spans
+    const linked = restore(links ? links(spans, context) : spans)
     const pattern = ctx.find.pattern()
     if (!pattern) return linked
     cache = undefined
@@ -210,7 +228,10 @@ export function useFindHighlight(part: () => FindPart) {
           },
         ]
       // Code blocks paint their own current match in `code`.
-      if (node instanceof CodeRenderable) return [{ node, ranges: findRanges(node.content, pattern) }]
+      if (node instanceof CodeRenderable) {
+        const text = restore([{ text: node.content }]).map((chunk) => chunk.text).join("")
+        return [{ node, ranges: findRanges(text, pattern) }]
+      }
       if (!(node instanceof TextTableRenderable)) return []
       return node.content.flatMap((row, r) =>
         row.flatMap((cell, c): Omit<ShownItem, "first">[] => {
@@ -243,18 +264,19 @@ export function useFindHighlight(part: () => FindPart) {
   // Fenced code keeps OpenTUI's per-chunk source ranges, so it maps its matches onto its chunks exactly.
   function code(this: CodeRenderable, chunks: TextChunk[], context: ChunkRenderContext) {
     const pattern = ctx.find.pattern()
-    if (!pattern) return chunks
+    const restored = restore(chunks)
+    if (!pattern) return restored
     const item = shown(pattern).find((item) => item.node === this)
-    if (!item?.ranges.length) return chunks
+    if (!item?.ranges.length) return restored
     const occurrence = current()
-    const ranges = findRanges(context.content, pattern).map((range, index) => ({
+    const ranges = item.ranges.map((range, index) => ({
       ...range,
       current: item.first + index === occurrence,
     }))
-    const display = displayRanges(chunks, context.sourceRanges ?? [], ranges)
+    const display = restored === chunks ? displayRanges(chunks, context.sourceRanges ?? [], ranges) : ranges
     const target = display.find((range) => range.current)
     if (target) ctx.find.located({ ...part(), occurrence }, textRow(this, target.start))
-    return paintChunks(chunks, display, (chunk, range) => (range.current ? paintCurrent(chunk) : paintMatch(chunk)))
+    return paintChunks(restored, display, (chunk, range) => (range.current ? paintCurrent(chunk) : paintMatch(chunk)))
   }
 
   // Code blocks have no chunk callback until a query reaches them. `rerun` repaints the ones that have it.
@@ -276,6 +298,14 @@ export function useFindHighlight(part: () => FindPart) {
     on([ctx.find.pattern, current, () => part().text, ctx.markdownMode], ([pattern, occurrence], previous) => {
       if (!markdown) return
       cache = undefined
+      const pii = part().pii?.size
+      if (pii) {
+        if (markdown.inlineHookFilter) {
+          markdown.inlineHookFilter = undefined
+          markdown.rerunInlineHook(() => true)
+        }
+        attach(markdown, false)
+      }
       const matches = pattern ? count(shown(pattern)) : 0
       if (pattern) ctx.find.counted(part(), pattern, matches)
       const moved = !previous || previous[0] !== pattern || previous[1] !== occurrence
@@ -286,7 +316,7 @@ export function useFindHighlight(part: () => FindPart) {
       if (!painting && matches === 0) return
       painting = matches > 0
       // The hook filter matches exact text, so every block reaches the hook while the part shows a match.
-      markdown.inlineHookFilter = painting ? undefined : filter
+      markdown.inlineHookFilter = painting || pii ? undefined : filter
       markdown.rerunInlineHook(() => true)
       attach(markdown, true)
     }),
@@ -296,6 +326,7 @@ export function useFindHighlight(part: () => FindPart) {
     markdown = renderable
     links = renderable.inlineHook
     filter = renderable.inlineHookFilter
+    if (part().pii?.size) renderable.inlineHookFilter = undefined
     renderable.inlineHook = prose
   }
 }
