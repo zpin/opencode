@@ -445,7 +445,7 @@ describe("SessionModelRequest project header fallback", () => {
         path.join(global.data, "scratch", "note.md"),
         path.join(global.data, "repos", "some-repo", "README.md"),
         path.join(global.config, "skills", "my-skill", "SKILL.md"),
-        "~/.local/share/opencode/scratch/tilde-note.md",
+        "~/.local/share/opencode2/scratch/tilde-note.md",
         "~/.config/opencode/skills/tilde-skill/SKILL.md",
         path.join(global.cache, "models.json"),
         path.join(global.state, "kv.json"),
