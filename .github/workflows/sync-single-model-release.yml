@@ -137,6 +137,7 @@ jobs:
             bun test --cwd packages/opencode test/session/prompt.test.ts -t 'stable request prefix'
           else
             bun run --cwd packages/tui test test/prompt-paste.test.tsx
+            bun run --cwd packages/tui test test/session-revert-order.test.tsx test/session-interrupt-undo.test.tsx test/session-redo-prompt.test.tsx
             bun run --cwd packages/tui test test/session-timeline.test.tsx test/session-fork-pending.test.tsx test/prompt/history-provider.test.tsx test/prompt/history.test.ts
             bun run --cwd packages/tui test test/config-v2.test.tsx test/cli/tui/session-verbosity.test.ts test/session-dialog-resync.test.tsx
             bun test --cwd packages/core test/plugin/plan.test.ts

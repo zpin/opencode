@@ -1,3 +1,8 @@
+Maintenance: Remove the temporary packages/tui/src/component/prompt/index.tsx
+workaround once upstream preserves the selected agent and its switch event
+after Undo in both directions. Keep regression coverage and replay recovery
+for sessions that already lost switch events.
+
 diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
 index dd62e551b8..26bc0170b1 100644
 --- a/packages/core/src/instructions/builtins.ts
@@ -74,18 +79,27 @@ diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/co
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
-@@ -125,6 +125,24 @@
+@@ -125,6 +125,33 @@
    return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
  }
  
-+// A switch is a separate event in v2. After compaction the first retained step may precede any switch.
 +export function modeHeaders(messages: ReadonlyArray<SessionMessage.Info>, current: Agent.ID) {
-+  const first = messages.find((m) => m.type === "assistant" || m.type === "agent-switched")
-+  let mode = first?.type === "agent-switched" ? (first.previous ?? "build") : (first?.agent ?? current)
++  // Undo can discard a switch. Use the agent that answered each prompt, or the live
++  // agent for unanswered prompts. Never carry an agent back across an explicit switch.
++  const agents = new Array<Agent.ID | undefined>(messages.length)
++  let next: Agent.ID | undefined = current
++  for (let i = messages.length - 1; i >= 0; i--) {
++    const message = messages[i]
++    if (message.type === "agent-switched") next = message.previous
++    if (message.type === "assistant") next = message.agent
++    if (message.type === "user") agents[i] = next
++  }
++  let mode: string = "build"
 +  let previous: string | undefined
-+  return messages.map((message) => {
-+    if (message.type === "agent-switched") mode = message.agent
++  return messages.map((message, index) => {
++    if (message.type === "agent-switched" || message.type === "assistant") mode = message.agent
 +    if (message.type !== "user") return
++    mode = agents[index] ?? mode
 +    const from = previous
 +    previous = mode
 +    if (mode !== "build" && mode !== "plan") return
@@ -99,7 +113,7 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
 +  readonly initial?: ReadonlyArray<Instructions.Rendered>
    readonly model: SessionRunnerModel.Resolved
    readonly messages: ReadonlyArray<SessionMessage.Info>
-@@ -136,6 +154,13 @@
+@@ -136,6 +163,13 @@
  export const replay = (input: History) => {
    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
    const added = input.added
@@ -113,7 +127,7 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
    return {
      metadataKey,
      // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-@@ -144,7 +169,12 @@
+@@ -144,7 +178,12 @@
        ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
          (item): SessionHookMessage.RequestMessage => {
 +          const header = headers[index]
@@ -128,10 +142,10 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
            return next
          },
 diff --git a/packages/core/test/plugin/plan.test.ts b/packages/core/test/plugin/plan.test.ts
-index dbbdb4cea8..88028773cf 100644
+index dbbdb4cea8..dee67f486a 100644
 --- a/packages/core/test/plugin/plan.test.ts
 +++ b/packages/core/test/plugin/plan.test.ts
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,15 @@
  import { describe, expect } from "bun:test"
  import { ToolFailure } from "@opencode/ai/effect"
 -import { Effect, Option, Types } from "effect"
@@ -139,14 +153,16 @@ index dbbdb4cea8..88028773cf 100644
  import type { ToolHooks } from "@opencode/plugin/effect/tool"
  import { Agent } from "@opencode/core/agent"
  import { Environment } from "@opencode/core/environment/index"
++import { Model } from "@opencode/core/model"
  import { PlanPlugin } from "@opencode/core/plugin/plan"
  import { Permission } from "@opencode/core/permission"
++import { Provider } from "@opencode/core/provider"
  import { Session } from "@opencode/core/session"
 +import { modeHeaders } from "@opencode/core/session/model-request"
  import { SessionMessage } from "@opencode/core/session/message"
  import { Tool } from "@opencode/schema/tool"
  import { Global } from "@opencode/util/global"
-@@ -84,17 +85,32 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
+@@ -84,17 +87,63 @@ const toolError = (tool: "edit" | "write" | "patch", error: Tool.Error): ToolErr
  })
  
  describe("plan plugin instructions", () => {
@@ -170,6 +186,37 @@ index dbbdb4cea8..88028773cf 100644
 +    }),
 +  )
 +
++  it.effect("uses the running agent when undo lost a switch and preserves that turn on replay", () =>
++    Effect.sync(() => {
++      const build = Agent.ID.make("build")
++      const base = { id: SessionMessage.ID.create(), time: { created: DateTime.makeUnsafe(1) } }
++      const user = SessionMessage.User.make({ ...base, type: "user", text: "hello" })
++      const model = { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }
++      for (const [active, stale] of [
++        [plan, build],
++        [build, plan],
++      ] as const) {
++        const reply = SessionMessage.Assistant.make({ ...base, type: "assistant", agent: active, model, content: [] })
++        const switched = SessionMessage.AgentSelected.make({
++          ...base,
++          type: "agent-switched",
++          previous: active,
++          agent: stale,
++        })
++        const history = [user, reply, switched, user]
++        const header = `<system-reminder>Mode: ${active.toUpperCase()}</system-reminder>`
++        expect(modeHeaders(history, active).filter(Boolean)).toEqual([header, header])
++        const replay = [...history, reply, user, reply, switched, user]
++        expect(modeHeaders(replay, stale).filter(Boolean)).toEqual([
++          header,
++          header,
++          header,
++          `<system-reminder>Mode: ${stale.toUpperCase()} (mode changed this turn)</system-reminder>`,
++        ])
++      }
++    }),
++  )
++
 +  it.effect("defines static mode rules without repeated Plan instructions", () =>
      Effect.gen(function* () {
        const { planAgent } = yield* run()
@@ -187,3 +234,127 @@ index dbbdb4cea8..88028773cf 100644
      }),
    )
  })
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index 73e3f37ffd..0cd3e6e5f9 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1472,11 +1472,11 @@ export function Prompt(props: PromptProps) {
+     }
+
+     const target = sessionID
++    if (!session && currentMode !== "shell") {
++      if (!(await attempt("Failed to prepare session", () => data.session.sync(target)))) return false
++      session = data.session.get(target)
++    }
+     const prepareAgent = async () => {
+-      if (!session) {
+-        await data.session.sync(target)
+-        session = data.session.get(target)
+-      }
+       if (session?.agent !== agent.id) {
+         await client.api.session.switchAgent({ sessionID: target, agent: agent.id })
+       }
+@@ -1541,15 +1541,13 @@ export function Prompt(props: PromptProps) {
+       )
+     } else {
+       move.startSubmit()
+-      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
+-      // Revert must settle before optimistic admission: its committed echo
+-      // splices every local row at or after the boundary, which would include
+-      // a freshly admitted prompt.
++      // A revert deletes every row from its boundary, including any new agent switch or prompt.
+       if (
+         session?.revert &&
+         !(await attempt("Failed to commit revert", () => client.api.session.revert.commit({ sessionID: target })))
+       )
+         return false
++      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
+       if (pendingEditorSelection) {
+         // Keep editor context hidden while admitting it before the corresponding user prompt.
+         const send = () =>
+diff --git a/packages/tui/test/session-revert-order.test.tsx b/packages/tui/test/session-revert-order.test.tsx
+index 9118eef322..a47bd35f62 100644
+--- a/packages/tui/test/session-revert-order.test.tsx
++++ b/packages/tui/test/session-revert-order.test.tsx
+@@ -32,24 +32,46 @@ const messages = [
+   user("msg_1", "first prompt", 1),
+ ]
+
+-test("a staged revert at a queued prompt keeps the replies delivered before it", async () => {
+-  await using app = await createAppFixture({
++async function staged(agent = "build") {
++  const calls: string[] = []
++  const current = { ...session, agent }
++  const app = await createAppFixture({
+     width: 100,
+     height: 30,
+     config: { animations: false, tabs: { enabled: false } },
+     args: { sessionID: session.id },
+-    fetch: async (url) => {
+-      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
++    fetch: async (url, request) => {
++      if (url.pathname === "/api/session") return json({ data: [current], cursor: {} })
+       if (url.pathname === "/api/session/active") return json({ data: {} })
+-      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
++      if (url.pathname === `/api/session/${session.id}`) return json({ data: current })
+       if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+       if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
+       if (url.pathname === `/api/session/${session.id}/message`) return json({ data: messages, cursor: {} })
+       if (url.pathname === "/api/agent")
+-        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++        return json({
++          location,
++          data: ["build", "plan"].map((id) => ({ id, mode: "primary", hidden: false, permissions: [] })),
++        })
+       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "fixture", name: "Fixture" }] })
+       if (url.pathname === "/api/model")
+         return json({ location, data: [{ id: "fixture", providerID: "fixture", name: "Fixture Model", variants: [] }] })
++      if (request.method === "POST" && url.pathname.startsWith(`/api/session/${session.id}/`)) {
++        const path = url.pathname.slice(`/api/session/${session.id}/`.length)
++        calls.push(path === "agent" ? `agent:${(await request.json()).agent}` : path)
++        if (path === "prompt") {
++          const body = await request.json()
++          return json({
++            data: {
++              id: body.id,
++              sessionID: session.id,
++              type: "user",
++              time: { created: 6 },
++              payload: { text: body.text },
++            },
++          })
++        }
++        return new Response(null, { status: 204 })
++      }
+       return undefined
+     },
+   })
+@@ -64,8 +86,28 @@ test("a staged revert at a queued prompt keeps the replies delivered before it",
+     data: { sessionID: session.id, revert: { messageID: "msg_3" } },
+   })
+   await app.waitForFrame((frame) => !frame.includes("queued prompt"))
++  return Object.assign(app, { calls })
++}
+
++test("a staged revert at a queued prompt keeps the replies delivered before it", async () => {
++  await using app = await staged()
+   const frame = app.captureCharFrame()
+   expect(frame).toContain("First answer")
+   expect(frame).not.toContain("Queued answer")
+ }, 20000)
++
++test.each([
++  ["build", "plan"],
++  ["plan", "build"],
++])(
++  "undo commits before switching from %s to %s on submit",
++  async (from, to) => {
++    await using app = await staged(from)
++    app.mockInput.pressTab({ shift: true })
++    await app.mockInput.typeText("replacement")
++    app.mockInput.pressEnter()
++    await app.waitForFrame(() => app.calls.includes("prompt"))
++    expect(app.calls).toEqual(["revert/commit", `agent:${to}`, "model", "prompt"])
++  },
++  20000,
++)
