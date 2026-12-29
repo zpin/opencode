@@ -45,7 +45,7 @@ async function setupTimeline(options: { failPaged?: boolean } = {}) {
     config: {
       animations: false,
       tabs: { mode: "off" },
-      keybinds: { "session.timeline": "f5", "session.line.up": "f6" },
+      keybinds: { "session.timeline": "f5", "session.line.up": "f6", "session.fork": "f7" },
     },
     fetch: async (url, request) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
@@ -104,6 +104,33 @@ async function setupTimeline(options: { failPaged?: boolean } = {}) {
     [Symbol.asyncDispose]: dispose,
   }
 }
+
+test("fork previews the kept history back to the first prompt and restores the draft and viewport", async () => {
+  await using fixture = await setupTimeline()
+  const { app } = fixture
+  await app.mockInput.typeText("unsent draft")
+  app.mockInput.pressKey("F6")
+  await app.waitForFrame((frame) => frame.includes("Jump to latest"))
+  await app.waitForVisualIdle()
+  const before = fixture.anchor()
+  expect(before).toBeDefined()
+  app.mockInput.pressKey("F7")
+  await app.waitForFrame((frame) => frame.includes("Loading session history"))
+  fixture.release.resolve()
+  await app.waitForFrame((frame) => frame.includes("Full session"))
+  await app.mockInput.typeText("History prompt 002")
+  await app.waitForFrame((frame) => frame.includes("❯ History prompt 002"))
+  expect(app.captureCharFrame()).toContain("History prompt 001")
+  expect(app.captureCharFrame()).not.toContain("History prompt 003")
+  app.mockInput.pressBackspace()
+  await app.mockInput.typeText("0")
+  await app.waitForFrame((frame) => frame.includes("❯ History prompt 000"))
+  expect(app.captureCharFrame()).not.toContain("History prompt 001")
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => frame.includes("unsent draft") && !frame.includes("Fork session"))
+  await app.waitForVisualIdle()
+  expect(fixture.anchor()).toEqual(before)
+}, 30000)
 
 // Whole-app fixture needs the package 30s budget for the cold app import.
 test("timeline loads paginated history, preserves scrolled window, and jumps to an older prompt", async () => {

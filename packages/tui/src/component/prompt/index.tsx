@@ -1472,11 +1472,11 @@ export function Prompt(props: PromptProps) {
     }
 
     const target = sessionID
+    if (!session && currentMode !== "shell") {
+      if (!(await attempt("Failed to prepare session", () => data.session.sync(target)))) return false
+      session = data.session.get(target)
+    }
     const prepareAgent = async () => {
-      if (!session) {
-        await data.session.sync(target)
-        session = data.session.get(target)
-      }
       if (session?.agent !== agent.id) {
         await client.api.session.switchAgent({ sessionID: target, agent: agent.id })
       }
@@ -1541,15 +1541,13 @@ export function Prompt(props: PromptProps) {
       )
     } else {
       move.startSubmit()
-      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
-      // Revert must settle before optimistic admission: its committed echo
-      // splices every local row at or after the boundary, which would include
-      // a freshly admitted prompt.
+      // A revert deletes every row from its boundary, including any new agent switch or prompt.
       if (
         session?.revert &&
         !(await attempt("Failed to commit revert", () => client.api.session.revert.commit({ sessionID: target })))
       )
         return false
+      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
       if (pendingEditorSelection) {
         // Keep editor context hidden while admitting it before the corresponding user prompt.
         const send = () =>
@@ -1608,6 +1606,33 @@ export function Prompt(props: PromptProps) {
     return true
   }
 
+  const pastePreview = createMemo(() => {
+    cursorVersion()
+    const editor = inputTarget()
+    if (!editor || editor.isDestroyed || editor.hasSelection()) return
+    const cursor = editor.cursorOffset
+    for (const mark of editor.extmarks.getAllForTypeId(promptPartTypeId)) {
+      if (cursor < mark.start || cursor > mark.end + 1) continue
+      if (cursor > mark.end && editor.getTextRange(mark.end, cursor) !== " ") continue
+      const text = pastedText(mark.id)
+      if (!text) continue
+      const count = editor.getTextRange(mark.start, mark.end).match(/^\[Pasted ~(\d+) lines\]$/)?.[1]
+      if (!count) continue
+      const rows = Math.max(1, Math.min(3, Math.floor(dimensions().height / 8)))
+      const lines = text.split("\n", rows).map((line) => line.slice(0, dimensions().width * 2))
+      const remaining = Number(count) - lines.length
+      const title = remaining > 0 ? `Paste · ${remaining} more ${remaining === 1 ? "line" : "lines"}` : "Paste"
+      return { title, lines, start: mark.start, end: Math.max(cursor, mark.end), removable: cursor >= mark.end }
+    }
+  })
+
+  function removePaste() {
+    const preview = pastePreview()
+    if (!preview?.removable || input.hasSelection()) return
+    input.setSelection(preview.start, preview.end)
+    input.deleteSelection()
+  }
+
   function pasteText(text: string, virtualText: string) {
     const currentOffset = input.cursorOffset
     const extmarkStart = currentOffset
@@ -1634,7 +1659,19 @@ export function Prompt(props: PromptProps) {
         draft.extmarkToPart.set(extmarkId, { type: "pasted", index })
       }),
     )
+    setCursorVersion((value) => value + 1)
   }
+
+  function pastedText(id: number) {
+    const ref = store.extmarkToPart.get(id)
+    return ref?.type === "pasted" ? store.prompt.pasted[ref.index]?.text : undefined
+  }
+
+  Keymap.createLayer(() => ({
+    target: inputTarget,
+    enabled: !disabled() && !!pastePreview()?.removable,
+    commands: [{ bind: "backspace", title: "Remove paste", group: "Prompt", run: removePaste }],
+  }))
 
   function expandPastedText(extmarkId: number) {
     const extmark = input.extmarks.get(extmarkId)
@@ -1894,6 +1931,15 @@ export function Prompt(props: PromptProps) {
   return (
     <>
       <box ref={(r: BoxRenderable) => (anchor = r)} visible={props.visible !== false} width="100%">
+        <Show when={pastePreview()}>
+          {(preview) => (
+            <box border borderColor={borderHighlight()} title={preview().title} paddingX={1} flexShrink={0}>
+              <text wrapMode="none" height={preview().lines.length}>
+                {preview().lines.join("\n")}
+              </text>
+            </box>
+          )}
+        </Show>
         <box
           width="100%"
           border={["left"]}

@@ -1,4 +1,6 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
+import { defaultVerbosity, type Verbosity } from "../../../config/verbosity"
+import { canonicalToolName } from "../../../util/tool-display"
 import { groupEntries, mergeGroups, splitGroups, type GroupNode } from "./tree"
 
 export type PartRef = {
@@ -26,10 +28,6 @@ export type SessionGroup = {
   size: number
   completed: boolean
 } & ({ kind: "reasoning" | "instructions" } | { kind: "exploration" | "activity"; pending: PartRef[] })
-
-/** Experimental transcript detail; undefined selects the default production rules. */
-export type Verbosity = "low" | "medium" | "high"
-export const defaultVerbosity: Verbosity = "low"
 
 export type SessionRow = SessionEntry | SessionGroup
 
@@ -80,11 +78,14 @@ const explorationTools = new Set(["read", "glob", "grep", "webfetch", "websearch
 /**
  * Grouping path for an assistant part. Adjacent thoughts group, as do reads, searches
  * and web fetches. Low wraps every run of tools and thoughts in one activity summary.
- * Questions always stand alone.
+ * Diffs keeps file changes outside that summary. Questions always stand alone.
  */
 export function partPath(part: AppendPart, verbosity: Verbosity): readonly GroupKind[] {
-  if (part.type === "tool" && part.name.toLowerCase() === "question") return []
-  const activity: GroupKind[] = verbosity === "low" && part.type !== "text" ? ["activity"] : []
+  if (part.type === "tool") {
+    const name = canonicalToolName(part.name.toLowerCase())
+    if (name === "question" || (verbosity === "diffs" && ["edit", "write", "patch"].includes(name))) return []
+  }
+  const activity: GroupKind[] = (verbosity === "low" || verbosity === "diffs") && part.type !== "text" ? ["activity"] : []
   if (part.type === "reasoning") return [...activity, "reasoning"]
   if (part.type === "tool" && explorationTools.has(part.name.toLowerCase())) return [...activity, "exploration"]
   return activity
@@ -93,7 +94,7 @@ export function partPath(part: AppendPart, verbosity: Verbosity): readonly Group
 /** Instruction loads group; other messages stand alone. */
 export function messagePath(message: SessionMessageInfo, verbosity: Verbosity): readonly GroupKind[] {
   if (instructionPaths(message).length === 0) return []
-  return verbosity === "low" ? ["activity", "instructions"] : ["instructions"]
+  return verbosity === "low" || verbosity === "diffs" ? ["activity", "instructions"] : ["instructions"]
 }
 
 /** Files loaded by an instruction message; one load can carry several. */

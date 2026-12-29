@@ -24,37 +24,46 @@ const messages = [
   { type: "user", id: "msg_a", text: "First prompt", time: { created: 1 } },
 ]
 
-test("choosing a row in /fork shows the pending view until the fork finishes", async () => {
-  const fork = Promise.withResolvers<Response>()
-  const requested = Promise.withResolvers<void>()
-  await using setup = await createAppFixture({
-    width: 112,
-    height: 34,
-    config: { animations: false, tabs: { enabled: false } },
-    args: { sessionID: session.id },
-    fetch: (url) => {
-      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
-      if (url.pathname === `/api/session/${session.id}/fork`) {
-        requested.resolve()
-        return fork.promise
-      }
-      if (/^\/api\/session\/ses_fork_pending\/(message|inbox|permission)$/.test(url.pathname))
-        return json({ data: url.pathname.endsWith("/message") ? messages : [], cursor: {} })
-      return undefined
-    },
-  })
+test.each([false, true])(
+  "fork keeps the pending view until completion (from prompt: %s)",
+  async (fromPrompt) => {
+    const fork = Promise.withResolvers<Response>()
+    const requested = Promise.withResolvers<Request>()
+    await using setup = await createAppFixture({
+      width: 112,
+      height: 34,
+      config: { animations: false, tabs: { enabled: false } },
+      args: { sessionID: session.id },
+      fetch: (url, request) => {
+        if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+        if (url.pathname === `/api/session/${session.id}/fork`) {
+          requested.resolve(request)
+          return fork.promise
+        }
+        if (/^\/api\/session\/ses_fork_pending\/(message|inbox|permission)$/.test(url.pathname))
+          return json({ data: url.pathname.endsWith("/message") ? messages : [], cursor: {} })
+        return undefined
+      },
+    })
 
-  try {
-    await setup.waitForFrame((frame) => frame.includes("First answer"))
-    await setup.mockInput.typeText("/fork")
-    setup.mockInput.pressEnter()
-    await setup.waitForFrame((frame) => frame.includes("Fork session") && frame.includes("Full session"))
-    setup.mockInput.pressEnter()
-    await requested.promise
-    await setup.waitForFrame((frame) => frame.includes("Forking session") && !frame.includes("Full session"))
-    expect(setup.captureCharFrame()).toContain("Fork session")
-  } finally {
-    fork.resolve(new Response(null, { status: 500 }))
-  }
-}, 20000)
+    try {
+      await setup.waitForFrame((frame) => frame.includes("First answer"))
+      await setup.mockInput.typeText("/fork")
+      setup.mockInput.pressEnter()
+      await setup.waitForFrame((frame) => frame.includes("Fork session") && frame.includes("Full session"))
+      if (fromPrompt) {
+        setup.mockInput.pressArrow("down")
+        await setup.waitForFrame((frame) => frame.includes("❯ First prompt") && !frame.includes("First answer"))
+      }
+      setup.mockInput.pressEnter()
+      const request = await requested.promise
+      if (fromPrompt) expect(await request.json()).toMatchObject({ before: "msg_a" })
+      await setup.waitForFrame((frame) => frame.includes("Forking session") && !frame.includes("Full session"))
+      expect(setup.captureCharFrame()).toContain("Fork session")
+    } finally {
+      fork.resolve(new Response(null, { status: 500 }))
+    }
+  },
+  20000,
+)

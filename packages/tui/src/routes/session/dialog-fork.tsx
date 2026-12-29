@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onMount, Show } from "solid-js"
+import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useData } from "../../context/data"
 import { useRoute } from "../../context/route"
 import { useClient } from "../../context/client"
@@ -10,7 +10,12 @@ import { errorMessage } from "../../util/error"
 import { Locale } from "../../util/locale"
 import { usePromptRestore } from "../../prompt/restore"
 
-export function DialogFork(props: { sessionID: string; messageID?: string; onMove?: (messageID?: string) => void }) {
+export function DialogFork(props: {
+  sessionID: string
+  messageID?: string
+  onMove?: (messageID?: string) => void
+  beforePublish?: () => void
+}) {
   const data = useData()
   const dialog = useDialog()
   const client = useClient()
@@ -18,6 +23,7 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
   const toast = useToast()
   const restorePrompt = usePromptRestore()
   const [pending, setPending] = createSignal(!!props.messageID)
+  const [loading, setLoading] = createSignal(!props.messageID && data.session.message.more(props.sessionID))
 
   const fork = async (messageID?: string) => {
     setPending(true)
@@ -51,7 +57,18 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
 
   onMount(() => {
     dialog.setSize("large")
-    if (props.messageID) void fork(props.messageID)
+    if (props.messageID) return void fork(props.messageID)
+    if (!loading()) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    void data.session.message
+      .loadMore(props.sessionID, { all: true, signal: controller.signal, beforePublish: props.beforePublish })
+      .then(() => setLoading(false))
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        toast.error(error)
+        dialog.clear()
+      })
   })
 
   // Messages from a staged revert on are hidden in the session, so they are not fork points either.
@@ -81,10 +98,10 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
 
   return (
     <Show
-      when={!pending()}
+      when={!pending() && !loading()}
       fallback={
         <DialogLayout inset={DIALOG_LIST_INSET} header={<DialogHeader title="Fork session" />}>
-          <Spinner>Forking session…</Spinner>
+          <Spinner>{loading() ? "Loading session history…" : "Forking session…"}</Spinner>
         </DialogLayout>
       }
     >
