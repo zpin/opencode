@@ -88,6 +88,7 @@ jobs:
             git show "$GITHUB_SHA:.github/cache-display-v2.patch" | git apply --index
             git show "$GITHUB_SHA:.github/mode-headers-v2.patch" | git apply --index
             git show "$GITHUB_SHA:.github/fork-preview-v2.patch" | git apply --index
+            git show "$GITHUB_SHA:.github/verbosity-v2.patch" | git apply --index
           fi
           git show "$GITHUB_SHA:.github/paste-preview.patch" | git apply --index
           git show "$GITHUB_SHA:.github/paste-preview-v$MAJOR.patch" | git apply --index
@@ -137,6 +138,7 @@ jobs:
           else
             bun run --cwd packages/tui test test/prompt-paste.test.tsx
             bun run --cwd packages/tui test test/session-timeline.test.tsx test/session-fork-pending.test.tsx test/prompt/history-provider.test.tsx test/prompt/history.test.ts
+            bun run --cwd packages/tui test test/config-v2.test.tsx test/cli/tui/session-verbosity.test.ts test/session-dialog-resync.test.tsx
             bun test --cwd packages/core test/plugin/plan.test.ts
           fi
 

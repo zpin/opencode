@@ -1,0 +1,271 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 7bcc9590858..a95b11a5941 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -1,6 +1,7 @@
+ import { createMemo, createSignal } from "solid-js"
+ import { copyMode, useConfig, useNewDesigns } from "../config"
+ import { useRichMedia } from "../config/flag"
++import { defaultVerbosity, verbosityLevels } from "../config/verbosity"
+ import { useThemes } from "../context/theme"
+ import { useDialog, type DialogContext } from "../ui/dialog"
+ import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
+@@ -120,8 +121,8 @@ export const settings: Setting[] = [
+     category: "Session",
+     path: ["session", "verbosity"],
+     description: "How much tool activity is shown in the chat",
+-    default: "low",
+-    values: ["low", "medium", "high"],
++    default: defaultVerbosity,
++    values: verbosityLevels,
+     keywords: ["detail", "activity", "summary", "transcript"],
+   },
+   {
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+index 39a7c8c3e3e..acb773e940a 100644
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -9,6 +9,7 @@ import { safeWatch } from "../util/watch"
+ import { existsSync, lstatSync, realpathSync } from "node:fs"
+ import path from "path"
+ import { TuiKeybind } from "./keybind"
++import { verbosityLevels } from "./verbosity"
+ 
+ export interface Interface {
+   readonly path?: string
+@@ -178,9 +179,9 @@ export const Info = Schema.Struct({
+       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
+         description: "Group related transcript items automatically or render each item separately",
+       }),
+-      verbosity: Schema.optional(Schema.Literals(["low", "medium", "high"])).annotate({
++      verbosity: Schema.optional(Schema.Literals(verbosityLevels)).annotate({
+         description:
+-          "Transcript detail level: low summarizes each run of tools and thoughts, high opens exploration and instruction groups",
++          "Low summarizes activity, diffs also shows file changes, medium shows individual commands, high expands exploration and instructions",
+       }),
+       image_preview: Schema.optional(Schema.Boolean).annotate({
+         description: "Show user attachment and tool-result images in the session transcript",
+diff --git a/packages/tui/src/config/verbosity.ts b/packages/tui/src/config/verbosity.ts
+new file mode 100644
+index 00000000000..55a2e9abc6c
+--- /dev/null
++++ b/packages/tui/src/config/verbosity.ts
+@@ -0,0 +1,3 @@
++export const verbosityLevels = ["low", "diffs", "medium", "high"] as const
++export type Verbosity = (typeof verbosityLevels)[number]
++export const defaultVerbosity: Verbosity = "diffs"
+diff --git a/packages/tui/src/routes/session/group-view.tsx b/packages/tui/src/routes/session/group-view.tsx
+index d75701b7dc7..056b75eddf2 100644
+--- a/packages/tui/src/routes/session/group-view.tsx
++++ b/packages/tui/src/routes/session/group-view.tsx
+@@ -14,6 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
+ import { use } from "./render-context"
+ import { resolvePart } from "./rows"
+ import { useRichMedia } from "../../config/flag"
++import { defaultVerbosity } from "../../config/verbosity"
+ 
+ export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
+ 
+@@ -22,6 +23,7 @@ type Renderers = {
+   entry: (entry: SessionEntry, images?: boolean) => JSX.Element
+   // An accessor, so a strip already shown takes new tools without being built again.
+   images: (tools: () => readonly ToolRef[]) => JSX.Element
++  changes?: (tools: () => readonly ToolRef[]) => JSX.Element
+   // Whether a session is running, so a background subagent's summary stays active while its child works.
+   running?: (sessionID: string) => boolean
+ }
+@@ -196,6 +198,7 @@ function GroupContent(props: GroupProps) {
+ 
+ /** Low verbosity: one summary for a run of tools, thoughts and instruction loads. */
+ function ActivityGroup(props: GroupProps) {
++  const ctx = use()
+   const theme = useTheme()
+   const disclosure = useDisclosure(props)
+   const [hover, setHover] = createSignal(false)
+@@ -231,6 +234,9 @@ function ActivityGroup(props: GroupProps) {
+             <Children {...props} nodes={props.node.children} mode="normal" />
+           </box>
+         </Show>
++        <Show when={!disclosure.expanded() && (ctx.config.session?.verbosity ?? defaultVerbosity) === "diffs"}>
++          {props.changes?.(tools)}
++        </Show>
+         <Show when={richMedia() && !disclosure.expanded() && !props.imagesOutside && tools().length > 0}>
+           {props.images(tools)}
+         </Show>
+diff --git a/packages/tui/src/routes/session/grouping/session.ts b/packages/tui/src/routes/session/grouping/session.ts
+index d3d9b187e7a..83e8b5cb724 100644
+--- a/packages/tui/src/routes/session/grouping/session.ts
++++ b/packages/tui/src/routes/session/grouping/session.ts
+@@ -1,4 +1,6 @@
+ import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
++import { defaultVerbosity, type Verbosity } from "../../../config/verbosity"
++import { canonicalToolName } from "../../../util/tool-display"
+ import { groupEntries, mergeGroups, splitGroups, type GroupNode } from "./tree"
+ 
+ export type PartRef = {
+@@ -27,10 +29,6 @@ export type SessionGroup = {
+   completed: boolean
+ } & ({ kind: "reasoning" | "instructions" } | { kind: "exploration" | "activity"; pending: PartRef[] })
+ 
+-/** Experimental transcript detail; undefined selects the default production rules. */
+-export type Verbosity = "low" | "medium" | "high"
+-export const defaultVerbosity: Verbosity = "low"
+-
+ export type SessionRow = SessionEntry | SessionGroup
+ 
+ export type AppendPart =
+@@ -80,11 +78,14 @@ const explorationTools = new Set(["read", "glob", "grep", "webfetch", "websearch
+ /**
+  * Grouping path for an assistant part. Adjacent thoughts group, as do reads, searches
+  * and web fetches. Low wraps every run of tools and thoughts in one activity summary.
+- * Questions always stand alone.
++ * Diffs keeps file changes outside that summary. Questions always stand alone.
+  */
+ export function partPath(part: AppendPart, verbosity: Verbosity): readonly GroupKind[] {
+-  if (part.type === "tool" && part.name.toLowerCase() === "question") return []
+-  const activity: GroupKind[] = verbosity === "low" && part.type !== "text" ? ["activity"] : []
++  if (part.type === "tool") {
++    const name = canonicalToolName(part.name.toLowerCase())
++    if (name === "question" || (verbosity === "diffs" && ["edit", "write", "patch"].includes(name))) return []
++  }
++  const activity: GroupKind[] = (verbosity === "low" || verbosity === "diffs") && part.type !== "text" ? ["activity"] : []
+   if (part.type === "reasoning") return [...activity, "reasoning"]
+   if (part.type === "tool" && explorationTools.has(part.name.toLowerCase())) return [...activity, "exploration"]
+   return activity
+@@ -93,7 +94,7 @@ export function partPath(part: AppendPart, verbosity: Verbosity): readonly Group
+ /** Instruction loads group; other messages stand alone. */
+ export function messagePath(message: SessionMessageInfo, verbosity: Verbosity): readonly GroupKind[] {
+   if (instructionPaths(message).length === 0) return []
+-  return verbosity === "low" ? ["activity", "instructions"] : ["instructions"]
++  return verbosity === "low" || verbosity === "diffs" ? ["activity", "instructions"] : ["instructions"]
+ }
+ 
+ /** Files loaded by an instruction message; one load can carry several. */
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index dfdc3930321..9515b1906b9 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -150,7 +150,8 @@ import {
+   TextPart,
+   toolDisplay,
+ } from "./message-parts"
+-import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
++import { defaultVerbosity, verbosityLevels } from "../../config/verbosity"
++import type { GroupKind, SessionEntry } from "./grouping/session"
+ import { SessionGroupView, type ToolRef } from "./group-view"
+ import { createSessionGallery, galleryMessages, inPart } from "./gallery"
+ import { useEntryAnchor } from "./anchor-view"
+@@ -1593,8 +1594,7 @@ export function Session(props: {
+       id: "session.verbosity.cycle",
+       group: "Session",
+       run: () => {
+-        const levels = ["low", "medium", "high"] as const
+-        const next = levels[(levels.indexOf(verbosity()) + 1) % levels.length]
++        const next = verbosityLevels[(verbosityLevels.indexOf(verbosity()) + 1) % verbosityLevels.length]
+         void configState
+           .update((draft) => {
+             draft.session = { ...draft.session, verbosity: next }
+@@ -2316,6 +2316,11 @@ function SessionRowView(props: SessionRowViewProps) {
+               message={props.message}
+               entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
+               images={(tools) => <ToolImages tools={tools()} />}
++              changes={(tools) => (
++                <For each={tools().filter(({ part }) => part.name === "execute")}>
++                  {({ part }) => <PatchedFiles files={parseScriptChanges(toolDisplayMetadata(part.state).files)} />}
++                </For>
++              )}
+               running={(sessionID) => data.session.status(sessionID) === "running"}
+             />
+           )}
+diff --git a/packages/tui/src/routes/session/rows.ts b/packages/tui/src/routes/session/rows.ts
+index da34942719d..c368754c7a6 100644
+--- a/packages/tui/src/routes/session/rows.ts
++++ b/packages/tui/src/routes/session/rows.ts
+@@ -18,9 +18,8 @@ import {
+   type PartRef,
+   type ProjectionEntry,
+   type SessionRow,
+-  type Verbosity,
+-  defaultVerbosity,
+ } from "./grouping/session"
++import { defaultVerbosity, type Verbosity } from "../../config/verbosity"
+ import { groupID } from "./anchors"
+ export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
+ 
+diff --git a/packages/tui/test/cli/tui/session-verbosity.test.ts b/packages/tui/test/cli/tui/session-verbosity.test.ts
+index 9a558a31e25..f5eb6b19d42 100644
+--- a/packages/tui/test/cli/tui/session-verbosity.test.ts
++++ b/packages/tui/test/cli/tui/session-verbosity.test.ts
+@@ -50,6 +50,21 @@ const instruction = (id: string, paths: string[]): SessionMessageInfo => ({
+   time: { created: 1 },
+ })
+ 
++test("diffs is the default and separates file changes from surrounding activity", () => {
++  for (const name of ["edit", "write", "patch", "apply_patch"]) {
++    const parts = [tool("r", "read"), tool("e", name), tool("s", "shell")]
++    const rows = reduceSessionRows([assistant("a", parts)], new Set(), false)
++    const live: SessionRow[] = []
++    for (const part of parts) append(live, { messageID: "a", partID: part.id }, part, live.length)
++    for (const list of [rows, live]) {
++      expect(list.map((row) => (row.type === "group" ? row.kind : row.type))).toEqual(["activity", "part", "activity"])
++    }
++    expect(partPath(parts[1], "low")).toEqual(["activity"])
++  }
++  expect(partPath({ type: "reasoning" }, "diffs")).toEqual(["activity", "reasoning"])
++  expect(messagePath(instruction("i", ["AGENTS.md"]), "diffs")).toEqual(["activity", "instructions"])
++})
++
+ test("reasoning and exploration group at every level; other tools stand alone", () => {
+   for (const verbosity of ["medium", "high"] as const) {
+     expect(partPath({ type: "reasoning" }, verbosity)).toEqual(["reasoning"])
+diff --git a/packages/tui/test/config-v2.test.tsx b/packages/tui/test/config-v2.test.tsx
+index ea3ed1c1821..8c8c7fb8e16 100644
+--- a/packages/tui/test/config-v2.test.tsx
++++ b/packages/tui/test/config-v2.test.tsx
+@@ -128,8 +128,8 @@ test("shows the TPS default in session settings", () => {
+ test("shows transcript verbosity in session settings", () => {
+   expect(settings.find((setting) => setting.path.join(".") === "session.verbosity")).toMatchObject({
+     category: "Session",
+-    default: "low",
+-    values: ["low", "medium", "high"],
++    default: "diffs",
++    values: ["low", "diffs", "medium", "high"],
+   })
+ })
+ 
+diff --git a/packages/tui/test/session-dialog-resync.test.tsx b/packages/tui/test/session-dialog-resync.test.tsx
+index 5102d98a1f7..d30fe526cf1 100644
+--- a/packages/tui/test/session-dialog-resync.test.tsx
++++ b/packages/tui/test/session-dialog-resync.test.tsx
+@@ -68,6 +68,31 @@ const ahead = [
+   ...messages,
+ ]
+ 
++test("verbosity cycles from diffs and shows script patches without expanding the command", async () => {
++  const files = [{ file: "sample.ts", status: "modified", patch: "@@ -1 +1 @@\n-oldValue\n+newValue\n" }]
++  const part = { ...execute, state: { ...execute.state, metadata: { files } } }
++  const reply = { ...messages.at(-2), content: [part] }
++  await using app = await createAppFixture({
++    width: 112,
++    height: 34,
++    args: { sessionID: session.id },
++    config: { animations: false, keybinds: { "session.verbosity.cycle": "f7" } },
++    fetch: (url) => {
++      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
++      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
++      if (url.pathname.endsWith("/message")) return json({ data: [reply, messages.at(-1)], cursor: {} })
++      if (url.pathname.endsWith("/inbox") || url.pathname.endsWith("/permission")) return json({ data: [] })
++    },
++  })
++  await app.waitForFrame((frame) => frame.includes("newValue"))
++  for (const level of ["medium", "high", "low", "diffs"]) {
++    app.mockInput.pressKey("F7")
++    await app.waitFor(() => app.config().session?.verbosity === level)
++    await app.waitForVisualIdle()
++    expect(app.captureCharFrame().includes("newValue")).toBe(level !== "low")
++  }
++})
++
+ async function openDialogThenResync(target: string, dialog: string) {
+   let firstPages = 0
+   const resync = Promise.withResolvers<void>()
