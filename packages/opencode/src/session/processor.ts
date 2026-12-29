@@ -527,15 +527,17 @@ const layer = Layer.effect(
             if (!ctx.currentText) return
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.currentText.text = ctx.currentText.text
-            ctx.currentText.text = (yield* plugin.trigger(
+            const completed = yield* plugin.trigger(
               "experimental.text.complete",
               {
                 sessionID: ctx.sessionID,
                 messageID: ctx.assistantMessage.id,
                 partID: ctx.currentText.id,
               },
-              { text: ctx.currentText.text },
-            )).text
+              { text: ctx.currentText.text, piiRanges: ctx.currentText.piiRanges },
+            )
+            ctx.currentText.text = completed.text
+            if (completed.piiRanges?.length) ctx.currentText.piiRanges = completed.piiRanges
             {
               const end = Date.now()
               ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }

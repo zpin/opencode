@@ -1220,7 +1220,8 @@ const layer = Layer.effect(
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
-            const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
+            // A mention must not authorize other subagents advertised by the shared catalog.
+            const bypassAgentCheck = agent.name !== "plan" && !!lastUserMsg?.parts.some((p) => p.type === "agent")
             const promptOps = yield* ops()
 
             const tools = yield* SessionTools.resolve({
@@ -1262,6 +1263,9 @@ const layer = Layer.effect(
               MessageV2.toModelMessagesEffect(msgs, model),
             ])
             const system = [
+              ...(!flags.experimentalPlanMode && (agent.name === "build" || agent.name === "plan")
+                ? [SessionReminders.modes]
+                : []),
               ...env,
               ...instructions,
               ...(mcpInstructions ? [mcpInstructions] : []),

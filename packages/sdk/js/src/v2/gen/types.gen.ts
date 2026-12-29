@@ -381,6 +381,7 @@ export type TextPart = {
   messageID: string
   type: "text"
   text: string
+  piiRanges?: { start: number; end: number }[]
   synthetic?: boolean
   ignored?: boolean
   time?: {
