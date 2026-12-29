@@ -46,6 +46,14 @@ diff --git a/packages/core/src/credential.ts b/packages/core/src/credential.ts
 -export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node] })
 +
 +export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node, Global.node] })
+diff --git a/packages/core/test/session-project-fallback.test.ts b/packages/core/test/session-project-fallback.test.ts
+--- a/packages/core/test/session-project-fallback.test.ts
++++ b/packages/core/test/session-project-fallback.test.ts
+@@ -447,3 +447,3 @@
+         path.join(global.config, "skills", "my-skill", "SKILL.md"),
+-        "~/.local/share/opencode/scratch/tilde-note.md",
++        "~/.local/share/opencode2/scratch/tilde-note.md",
+         "~/.config/opencode/skills/tilde-skill/SKILL.md",
 diff --git a/packages/util/src/global.ts b/packages/util/src/global.ts
 --- a/packages/util/src/global.ts
 +++ b/packages/util/src/global.ts
