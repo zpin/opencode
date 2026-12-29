@@ -14,6 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
+import { defaultVerbosity } from "../../config/verbosity"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -22,6 +23,7 @@ type Renderers = {
   entry: (entry: SessionEntry, images?: boolean) => JSX.Element
   // An accessor, so a strip already shown takes new tools without being built again.
   images: (tools: () => readonly ToolRef[]) => JSX.Element
+  changes?: (tools: () => readonly ToolRef[]) => JSX.Element
   // Whether a session is running, so a background subagent's summary stays active while its child works.
   running?: (sessionID: string) => boolean
 }
@@ -196,6 +198,7 @@ function GroupContent(props: GroupProps) {
 
 /** Low verbosity: one summary for a run of tools, thoughts and instruction loads. */
 function ActivityGroup(props: GroupProps) {
+  const ctx = use()
   const theme = useTheme()
   const disclosure = useDisclosure(props)
   const [hover, setHover] = createSignal(false)
@@ -230,6 +233,9 @@ function ActivityGroup(props: GroupProps) {
           <box flexDirection="column" gap={1} marginTop={1}>
             <Children {...props} nodes={props.node.children} mode="normal" />
           </box>
+        </Show>
+        <Show when={!disclosure.expanded() && (ctx.config.session?.verbosity ?? defaultVerbosity) === "diffs"}>
+          {props.changes?.(tools)}
         </Show>
         <Show when={richMedia() && !disclosure.expanded() && !props.imagesOutside && tools().length > 0}>
           {props.images(tools)}

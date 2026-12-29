@@ -237,7 +237,7 @@ export async function prunePromptMedia(state: string) {
   )
 }
 
-export const MAX_HISTORY_ENTRIES = 50
+export const MAX_HISTORY_ENTRIES = 1000
 
 export function parsePromptHistory(text: string) {
   return text

@@ -150,7 +150,8 @@ import {
   TextPart,
   toolDisplay,
 } from "./message-parts"
-import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
+import { defaultVerbosity, verbosityLevels } from "../../config/verbosity"
+import type { GroupKind, SessionEntry } from "./grouping/session"
 import { SessionGroupView, type ToolRef } from "./group-view"
 import { createSessionGallery, galleryMessages, inPart } from "./gallery"
 import { useEntryAnchor } from "./anchor-view"
@@ -572,7 +573,28 @@ export function Session(props: {
     Math.min(hiddenRows() ?? Infinity, rowsBefore(weights(), rows.length, TRANSCRIPT_TAIL_ROWS)),
   )
   const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
-  const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
+  const [forkPoint, setForkPoint] = createSignal<string>()
+  const preview = createMemo(() => {
+    const id = forkPoint()
+    if (!id) return
+    const message = data.session.message.get(currentSessionID(), id)
+    if (message?.type !== "user") return
+    const end = rows.findIndex((row) => row.type === "message" && row.messageID === id)
+    if (end < 0) return
+    return { start: rowsBefore(weights(), end, TRANSCRIPT_TAIL_ROWS), end, message }
+  })
+  const visibleRows = createMemo(() => rows.slice(preview()?.start ?? hidden(), preview()?.end ?? visibleEnd()))
+  const preserveHistoryWindow = (id: string) => {
+    if (currentSessionID() !== id) return
+    pinAbove()
+    if (hiddenRows() === undefined) return
+    const start = hidden()
+    const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
+    pendingWindow = window
+    queueMicrotask(() => {
+      if (pendingWindow === window) pendingWindow = undefined
+    })
+  }
   const prependHistory = createHistoryPrepend({
     sessionID: () => currentSessionID(),
     more: hasMoreHistory,
@@ -698,12 +720,13 @@ export function Session(props: {
     if (awayFromBottom()) updateAwayFromBottom()
   }
   function updateAwayFromBottom() {
+    if (forkPoint()) return
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
     if (isAwayFromBottom()) setHiddenRows((current) => current ?? hidden())
     if (awayTimer) clearTimeout(awayTimer)
     awayTimer = setTimeout(() => {
       awayTimer = undefined
-      if (!scroll || scroll.isDestroyed) return
+      if (!scroll || scroll.isDestroyed || forkPoint()) return
       const away = preserveWindow || isAwayFromBottom()
       setAwayFromBottom(away)
       if (!away) {
@@ -1410,21 +1433,7 @@ export function Session(props: {
       run: () => {
         const id = currentSessionID()
         dialog.replace(() => (
-          <DialogTimeline
-            sessionID={id}
-            onMove={jumpToMessage}
-            beforePublish={() => {
-              if (currentSessionID() !== id) return
-              pinAbove()
-              if (hiddenRows() === undefined) return
-              const start = hidden()
-              const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
-              pendingWindow = window
-              queueMicrotask(() => {
-                if (pendingWindow === window) pendingWindow = undefined
-              })
-            }}
-          />
+          <DialogTimeline sessionID={id} onMove={jumpToMessage} beforePublish={() => preserveHistoryWindow(id)} />
         ))
       },
     },
@@ -1448,15 +1457,21 @@ export function Session(props: {
       group: "Session",
       slash: { name: "fork" },
       run: () => {
-        dialog.replace(() => (
-          <DialogFork
-            sessionID={currentSessionID()}
-            onMove={(messageID) => {
-              if (!messageID) return
-              jumpToMessage(messageID)
-            }}
-          />
-        ))
+        const id = currentSessionID()
+        let top: number | undefined
+        const move = (messageID?: string) => {
+          if (messageID === forkPoint() || scroll.isDestroyed) return
+          if (!forkPoint()) top = isAwayFromBottom() ? scroll.scrollTop : undefined
+          setForkPoint(messageID)
+          afterLayout(() => {
+            if (currentSessionID() === id)
+              scroll.scrollTo(forkPoint() ? scroll.scrollHeight : (top ?? scroll.scrollHeight))
+          })
+        }
+        dialog.replace(
+          () => <DialogFork sessionID={id} onMove={move} beforePublish={() => preserveHistoryWindow(id)} />,
+          () => move(),
+        )
       },
     },
     {
@@ -1579,8 +1594,7 @@ export function Session(props: {
       id: "session.verbosity.cycle",
       group: "Session",
       run: () => {
-        const levels = ["low", "medium", "high"] as const
-        const next = levels[(levels.indexOf(verbosity()) + 1) % levels.length]
+        const next = verbosityLevels[(verbosityLevels.indexOf(verbosity()) + 1) % verbosityLevels.length]
         void configState
           .update((draft) => {
             draft.session = { ...draft.session, verbosity: next }
@@ -2122,18 +2136,20 @@ export function Session(props: {
                     <SessionRowView
                       row={row}
                       message={(messageID) => data.session.message.get(currentSessionID(), messageID)}
-                      boundaryID={boundaries()[index() + hidden()]}
+                      boundaryID={boundaries()[index() + (preview()?.start ?? hidden())]}
                     />
                   )}
                 </For>
-                <BackgroundToolHint messages={messages()} />
-                <Show when={session()?.revert?.messageID}>
+                <Show when={!preview()}>
+                  <BackgroundToolHint messages={messages()} />
+                </Show>
+                <Show when={!preview() && session()?.revert?.messageID}>
                   <RevertMessage
                     count={messagesFromRevert().filter((message) => message.type === "user").length}
                     files={session()!.revert!.files ?? []}
                   />
                 </Show>
-                <Show when={navigationSlack()}>
+                <Show when={!preview() && navigationSlack()}>
                   {(height) => <box id={slackID} height={height()} flexShrink={0} />}
                 </Show>
               </scrollbox>
@@ -2142,7 +2158,7 @@ export function Session(props: {
               <Show when={firstJump()}>
                 <text fg={theme.text.feedback.info.base}>Loading session history…</text>
               </Show>
-              <Show when={!firstJump() && awayFromBottom()}>
+              <Show when={!preview() && !firstJump() && awayFromBottom()}>
                 <box
                   id={jumpID}
                   paddingLeft={1}
@@ -2231,9 +2247,19 @@ export function Session(props: {
                       onClose={closeFind}
                     />
                   </Show>
-                  {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
+                  <Show when={preview()}>
+                    {(point) => (
+                      <box paddingX={1} maxHeight={6} overflow="hidden" backgroundColor={theme.background.raised.base}>
+                        <text fg={theme.text.base}>
+                          ❯ {point().message.text}
+                          <For each={point().message.files}>{(file) => ` [${file.name ?? "attachment"}]`}</For>
+                        </text>
+                      </box>
+                    )}
+                  </Show>
+                  {/* Preserve the draft, cursor and undo history during Find and fork previews. */}
                   <Prompt
-                    visible={!findOpen()}
+                    visible={!findOpen() && !preview()}
                     ref={bind}
                     muted={props.promptMuted}
                     onSubmit={() => {
@@ -2290,6 +2316,11 @@ function SessionRowView(props: SessionRowViewProps) {
               message={props.message}
               entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
               images={(tools) => <ToolImages tools={tools()} />}
+              changes={(tools) => (
+                <For each={tools().filter(({ part }) => part.name === "execute")}>
+                  {({ part }) => <PatchedFiles files={parseScriptChanges(toolDisplayMetadata(part.state).files)} />}
+                </For>
+              )}
               running={(sessionID) => data.session.status(sessionID) === "running"}
             />
           )}
