@@ -2,7 +2,8 @@
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef, ModelInfo } from "@opencode/client"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as Open from "@opencode/util/open"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
@@ -672,6 +673,7 @@ test("keeps the toast to the integration's name when the connection is only labe
  * `status` answers its status checks in place of the default.
  */
 async function renderOAuth(input: {
+  code?: true
   paste?: true
   newDesigns: boolean
   signIn?: string
@@ -714,8 +716,10 @@ async function renderOAuth(input: {
         data: {
           attemptID: "att_test",
           url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
-          instructions: "Authorize opensend in your browser. This window will close automatically.",
-          mode: "auto",
+          instructions: input.code
+            ? "Paste the authorization code here:"
+            : "Authorize opensend in your browser. This window will close automatically.",
+          mode: input.code ? "code" : "auto",
           ...(input.paste ? { paste: true } : {}),
           ...(input.notice ? { notice: input.notice } : {}),
           time,
@@ -744,9 +748,17 @@ async function renderOAuth(input: {
     return null
   }
 
+  const copied: string[] = []
   const app = await testRender(
     () => (
-      <TestTuiContexts>
+      <TestTuiContexts
+        clipboard={{
+          read: async () => undefined,
+          write: async (text) => {
+            copied.push(text)
+          },
+        }}
+      >
         <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
           <Keymap.Provider>
             <ToastProvider>
@@ -773,6 +785,7 @@ async function renderOAuth(input: {
 
   return {
     app,
+    copied,
     requests,
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
@@ -945,6 +958,55 @@ test("shows no notice row for a sign-in without one", async () => {
 
 const GOOGLE_URL =
   "https://accounts.google.com/o/oauth2/v2/auth?client_id=680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&code_challenge=p9FhV2s6wQ4tY7uZ1aB3cD5eF7gH9iJkLmNoPqRsTuVwXyZ0123456789&code_challenge_method=S256&state=v1B2n3M4k5L6j7H8g9F0eDcBa98ZyxWvuTsrQpoNmlKjIh&nonce=a1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ0123456789"
+
+test("OAuth code prompts show, open and copy the entire wrapped authorization link", async () => {
+  using open = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  const url = `https://claude.ai/oauth/authorize?code=true&client_id=test&scope=${"user%3Aprofile+".repeat(24)}&state=final`
+  for (const newDesigns of [true, false]) {
+    await using fixture = await renderOAuth({ code: true, url, newDesigns, width: 60, height: 24 })
+    const app = fixture.app
+    await app.waitForFrame((frame) => frame.includes("Authorization code") && frame.includes("copy link"))
+    await app.waitForVisualIdle({ quietFrames: 3 })
+    const rows = app.captureCharFrame().split("\n")
+    const first = rows.findIndex((row) => row.includes("https://claude"))
+    expect(first).toBeGreaterThan(0)
+    const links = []
+    for (let y = first; rows[y]?.trim(); y++) {
+      const x = rows[y]!.search(/\S/)
+      expect(app.renderer.getLinkAt(x, y)).toBe(url)
+      links.push(rows[y]!.trim())
+      await app.mockMouse.click(x, y)
+      app.renderer.clearSelection()
+    }
+    expect(links.join("")).toBe(url)
+    expect(open).toHaveBeenCalledTimes(links.length)
+    expect(open.mock.calls.every(([target]) => target === url)).toBe(true)
+    open.mockClear()
+    app.mockInput.pressTab()
+    await app.waitForFrame((frame) => frame.includes("Copied to clipboard"))
+    expect(fixture.copied).toEqual([url])
+    await app.mockInput.typeText("test-code")
+    await app.waitForFrame((frame) => frame.includes("test-code"))
+  }
+})
+
+test("short OAuth code prompts scroll the link while keeping input and actions visible", async () => {
+  using open = spyOn(Open, "openUrl").mockRejectedValue(new Error("No browser"))
+  await using fixture = await renderOAuth({ code: true, url: GOOGLE_URL, newDesigns: true, width: 50, height: 14 })
+  const app = fixture.app
+  const frame = await app.waitForFrame((frame) => frame.includes("https://accounts") && frame.includes("copy link"))
+  expect(frame).toContain("Authorization code")
+  expect(frame).toMatch(/submit/i)
+  const rows = frame.split("\n")
+  const y = rows.findIndex((row) => row.includes("https://accounts"))
+  await app.mockMouse.click(rows[y]!.indexOf("https://"), y)
+  expect(open.mock.calls).toEqual([[GOOGLE_URL]])
+  expect(fixture.copied).toEqual([GOOGLE_URL])
+  for (let i = 0; i < 12; i++) await app.mockMouse.scroll(rows[y]!.indexOf("https://"), y, "down")
+  const end = await app.waitForFrame((frame) => frame.includes(GOOGLE_URL.slice(-6)))
+  expect(end).toContain("Authorization code")
+  expect(end).toContain("copy link")
+})
 
 test("caps the long Google authorize link at two rows while the prompt stays whole", async () => {
   for (const newDesigns of [true, false]) {

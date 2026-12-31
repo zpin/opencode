@@ -50,6 +50,21 @@ const instruction = (id: string, paths: string[]): SessionMessageInfo => ({
   time: { created: 1 },
 })
 
+test("diffs is the default and separates file changes from surrounding activity", () => {
+  for (const name of ["edit", "write", "patch", "apply_patch"]) {
+    const parts = [tool("r", "read"), tool("e", name), tool("s", "shell")]
+    const rows = reduceSessionRows([assistant("a", parts)], new Set(), false)
+    const live: SessionRow[] = []
+    for (const part of parts) append(live, { messageID: "a", partID: part.id }, part, live.length)
+    for (const list of [rows, live]) {
+      expect(list.map((row) => (row.type === "group" ? row.kind : row.type))).toEqual(["activity", "part", "activity"])
+    }
+    expect(partPath(parts[1], "low")).toEqual(["activity"])
+  }
+  expect(partPath({ type: "reasoning" }, "diffs")).toEqual(["activity", "reasoning"])
+  expect(messagePath(instruction("i", ["AGENTS.md"]), "diffs")).toEqual(["activity", "instructions"])
+})
+
 test("reasoning and exploration group at every level; other tools stand alone", () => {
   for (const verbosity of ["medium", "high"] as const) {
     expect(partPath({ type: "reasoning" }, verbosity)).toEqual(["reasoning"])

@@ -1,6 +1,7 @@
 import { createMemo, createSignal } from "solid-js"
 import { copyMode, useConfig, useNewDesigns } from "../config"
 import { useRichMedia } from "../config/flag"
+import { defaultVerbosity, verbosityLevels } from "../config/verbosity"
 import { useThemes } from "../context/theme"
 import { useDialog, type DialogContext } from "../ui/dialog"
 import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
@@ -120,8 +121,8 @@ export const settings: Setting[] = [
     category: "Session",
     path: ["session", "verbosity"],
     description: "How much tool activity is shown in the chat",
-    default: "low",
-    values: ["low", "medium", "high"],
+    default: defaultVerbosity,
+    values: verbosityLevels,
     keywords: ["detail", "activity", "summary", "transcript"],
   },
   {

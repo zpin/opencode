@@ -36,7 +36,7 @@ import {
 } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect } from "../ui/dialog-select"
-import { Link } from "../ui/link"
+import { Link, plainClick } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
@@ -994,6 +994,16 @@ function LinkRows(props: { url: string }) {
   )
 }
 
+function useOAuthCopy() {
+  const clipboard = useClipboard()
+  const toast = useToast()
+  return (value: string) =>
+    clipboard
+      .write(value)
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .catch(toast.error)
+}
+
 function OAuthAuto(props: {
   integration: IntegrationInfo
   title: string
@@ -1005,7 +1015,7 @@ function OAuthAuto(props: {
   const dialog = useDialog()
   const client = useClient()
   const toast = useToast()
-  const clipboard = useClipboard()
+  const copyValue = useOAuthCopy()
   const newDesigns = useNewDesigns()
   const theme = useTheme().surface("dialog")
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -1021,13 +1031,7 @@ function OAuthAuto(props: {
     )
   }
 
-  const copy = () => {
-    const value = props.attempt.instructions.match(OAUTH_CODE)?.[0] ?? props.attempt.url
-    clipboard
-      .write(value)
-      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
-      .catch(toast.error)
-  }
+  const copy = () => copyValue(props.attempt.instructions.match(OAUTH_CODE)?.[0] ?? props.attempt.url)
 
   const [error, setError] = createSignal<string>()
   const paste = (value: string) => {
@@ -1158,6 +1162,10 @@ function OAuthCode(props: {
   const dialog = useDialog()
   const client = useClient()
   const toast = useToast()
+  const copyValue = useOAuthCopy()
+  const renderer = useRenderer()
+  const dimensions = useTerminalDimensions()
+  const [height, setHeight] = createSignal(1)
   const theme = useTheme().surface("dialog")
   const [error, setError] = createSignal<string>()
   let settled = false
@@ -1176,7 +1184,16 @@ function OAuthCode(props: {
   return (
     <DialogPrompt
       title={props.title}
+      size="large"
       placeholder="Authorization code"
+      actions={[
+        {
+          title: "copy link",
+          command: "dialog.integration.copy",
+          commandTitle: "Copy authorization link",
+          onTrigger: () => copyValue(props.attempt.url),
+        },
+      ]}
       onConfirm={(code) => {
         if (!code) return
         void client.api.integration.oauth
@@ -1193,12 +1210,30 @@ function OAuthCode(props: {
           .catch((cause) => setError(errorMessage(cause)))
       }}
       description={() => (
-        <box gap={1}>
-          <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-          <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
-          <LinkRows url={props.attempt.url} />
-          <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
-        </box>
+        // Reserve the header, code field, footer and their spacing even on short terminals.
+        <scrollbox height={height()} maxHeight={Math.max(1, dimensions().height - 8)} focusable={false}>
+          <box
+            gap={1}
+            onSizeChange={function () {
+              setHeight(this.height)
+            }}
+          >
+            <text fg={theme.text.muted}>{props.attempt.instructions}</text>
+            <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
+            <text
+              fg={theme.markdown.link}
+              wrapMode="char"
+              onMouseUp={(event) => {
+                if (!plainClick(renderer, event)) return
+                // OpenTUI omits native hyperlink metadata for URLs over 512 bytes.
+                void openUrl(props.attempt.url).catch(() => copyValue(props.attempt.url))
+              }}
+            >
+              <a href={props.attempt.url}>{props.attempt.url}</a>
+            </text>
+            <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+          </box>
+        </scrollbox>
       )}
     />
   )

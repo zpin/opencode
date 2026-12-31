@@ -125,7 +125,34 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
 }
 
+export function modeHeaders(messages: ReadonlyArray<SessionMessage.Info>, current: Agent.ID) {
+  // Undo can discard a switch. Use the agent that answered each prompt, or the live
+  // agent for unanswered prompts. Never carry an agent back across an explicit switch.
+  const agents = new Array<Agent.ID | undefined>(messages.length)
+  let next: Agent.ID | undefined = current
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.type === "agent-switched") next = message.previous
+    if (message.type === "assistant") next = message.agent
+    if (message.type === "user") agents[i] = next
+  }
+  let mode: string = "build"
+  let previous: string | undefined
+  return messages.map((message, index) => {
+    if (message.type === "agent-switched" || message.type === "assistant") mode = message.agent
+    if (message.type !== "user") return
+    mode = agents[index] ?? mode
+    const from = previous
+    previous = mode
+    if (mode !== "build" && mode !== "plan") return
+    const change = from !== mode && (from === "build" || from === "plan") ? " (mode changed this turn)" : ""
+    return `<system-reminder>Mode: ${mode.toUpperCase()}${change}</system-reminder>`
+  })
+}
+
 interface History {
+  readonly agent?: Agent.Info
+  readonly initial?: ReadonlyArray<Instructions.Rendered>
   readonly model: SessionRunnerModel.Resolved
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly attachmentPaths?: AttachmentPaths
@@ -136,6 +163,13 @@ interface History {
 export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   const added = input.added
+  const modes =
+    input.initial?.some((source) => source.key === "core/modes") ||
+    input.messages.some((m) => {
+      const sources = m.type === "system" && m.metadata?.instructionSources
+      return Array.isArray(sources) && sources.includes("core/modes")
+    })
+  const headers = modes && input.agent ? modeHeaders(input.messages, input.agent.id) : []
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
@@ -143,8 +177,13 @@ export const replay = (input: History) => {
       ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
       ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
         (item): SessionHookMessage.RequestMessage => {
+          const header = headers[index]
+          const turn =
+            header && item.role === "user"
+              ? new UserMessage({ ...item, content: [TextPart.make(header), ...item.content] })
+              : item
           const next =
-            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+            message.metadata === undefined || item.id !== message.id ? turn : { ...turn, metadata: message.metadata }
           if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
           return next
         },

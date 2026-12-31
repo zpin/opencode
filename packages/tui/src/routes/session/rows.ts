@@ -18,9 +18,8 @@ import {
   type PartRef,
   type ProjectionEntry,
   type SessionRow,
-  type Verbosity,
-  defaultVerbosity,
 } from "./grouping/session"
+import { defaultVerbosity, type Verbosity } from "../../config/verbosity"
 import { groupID } from "./anchors"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
 
