@@ -1624,6 +1624,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
   return (
     <Show when={props.part.text.trim()}>
       <box ref={(el: BoxRenderable) => alwaysSeparate.add(el)} paddingLeft={3} marginTop={1} flexShrink={0}>
+        <Show when={props.part.piiRanges} keyed fallback={
         <markdown
           syntaxStyle={syntax()}
           streaming={true}
@@ -1634,6 +1635,22 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
           fg={theme.markdownText}
           bg={theme.background}
         />
+        }>
+          {(ranges) => (
+            <code
+              filetype="markdown"
+              syntaxStyle={syntax()}
+              content={props.part.text}
+              conceal={ctx.conceal()}
+              fg={theme.markdownText}
+              bg={theme.background}
+              onHighlight={(highlights) => [
+                ...highlights,
+                ...ranges.map(({ start, end }): [number, number, string] => [start, end, "markup.pii.local.restored"]),
+              ]}
+            />
+          )}
+        </Show>
       </box>
     </Show>
   )

@@ -103,6 +103,7 @@ export const TextPart = Schema.Struct({
   ...partBase,
   type: Schema.Literal("text"),
   text: Schema.String,
+  piiRanges: Schema.optional(Schema.Array(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt }))),
   synthetic: Schema.optional(Schema.Boolean),
   ignored: Schema.optional(Schema.Boolean),
   time: Schema.optional(

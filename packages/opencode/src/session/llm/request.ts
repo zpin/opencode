@@ -95,10 +95,19 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     delete options.reasoningSummary
     delete options.include
   }
-  if (isOpenaiOauth) options.instructions = system.join("\n")
+  const prefix = isOpenaiOauth && !input.flags.experimentalNativeLlm && !input.isWorkflow
+  if (prefix) {
+    // Keep the required OAuth instructions field short and the full prompt before history.
+    options.instructions = "Follow developer instructions and applicable AGENTS.md rules."
+    if (!input.flags.experimentalPlanMode) {
+      if (input.agent.name === "build") options.instructions += " Current mode: BUILD. Implementation and edits permitted."
+      if (input.agent.name === "plan") options.instructions += " Current mode: PLAN. Strictly read-only."
+    }
+    options.systemMessageMode = "developer"
+  } else if (isOpenaiOauth) options.instructions = system.join("\n")
 
   const messages =
-    isOpenaiOauth || input.isWorkflow
+    (isOpenaiOauth && !prefix) || input.isWorkflow
       ? input.messages
       : [
           ...system.map(
