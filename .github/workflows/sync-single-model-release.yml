@@ -1,6 +1,8 @@
 name: Sync single-model release
 
 on:
+  push:
+    branches: [automation]
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
@@ -20,7 +22,7 @@ env:
 
 concurrency:
   group: sync-single-model-release
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   release:
@@ -100,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.upstream_tag }}
-          FORCE: ${{ inputs.force || false }}
+          FORCE: ${{ github.event_name == 'push' || inputs.force || false }}
         run: |
           # Find the latest existing tag for this upstream release
           latest_tag="$(git tag --list "${UPSTREAM_TAG}-single-model.*" --sort=-version:refname | sed -n '1p')"
