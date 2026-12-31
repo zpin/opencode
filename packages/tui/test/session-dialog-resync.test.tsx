@@ -68,6 +68,31 @@ const ahead = [
   ...messages,
 ]
 
+test("verbosity cycles from diffs and shows script patches without expanding the command", async () => {
+  const files = [{ file: "sample.ts", status: "modified", patch: "@@ -1 +1 @@\n-oldValue\n+newValue\n" }]
+  const part = { ...execute, state: { ...execute.state, metadata: { files } } }
+  const reply = { ...messages.at(-2), content: [part] }
+  await using app = await createAppFixture({
+    width: 112,
+    height: 34,
+    args: { sessionID: session.id },
+    config: { animations: false, keybinds: { "session.verbosity.cycle": "f7" } },
+    fetch: (url) => {
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname.endsWith("/message")) return json({ data: [reply, messages.at(-1)], cursor: {} })
+      if (url.pathname.endsWith("/inbox") || url.pathname.endsWith("/permission")) return json({ data: [] })
+    },
+  })
+  await app.waitForFrame((frame) => frame.includes("newValue"))
+  for (const level of ["medium", "high", "low", "diffs"]) {
+    app.mockInput.pressKey("F7")
+    await app.waitFor(() => app.config().session?.verbosity === level)
+    await app.waitForVisualIdle()
+    expect(app.captureCharFrame().includes("newValue")).toBe(level !== "low")
+  }
+})
+
 async function openDialogThenResync(target: string, dialog: string) {
   let firstPages = 0
   const resync = Promise.withResolvers<void>()

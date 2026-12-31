@@ -76,7 +76,7 @@ test("concurrent stash edits cannot remove another terminal's selection", async 
 
 test("a full history keeps prompts another terminal saved after this one loaded", async () => {
   await using tmp = await tmpdir()
-  const seeded = Array.from({ length: 50 }, (_, index) => JSON.stringify({ ...entry(), text: `old-${index}` }) + "\n")
+  const seeded = Array.from({ length: 1000 }, (_, index) => JSON.stringify({ ...entry(), text: `old-${index}` }) + "\n")
   const a = await renderHistory(tmp.path, seeded.join(""))
   const b = await renderHistory(tmp.path)
   try {
@@ -90,8 +90,8 @@ test("a full history keeps prompts another terminal saved after this one loaded"
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line).text)
-    expect(saved).toHaveLength(50)
-    expect(saved.slice(-4)).toEqual(["old-49", "a-one", "a-two", "b-one"])
+    expect(saved).toHaveLength(1000)
+    expect(saved.slice(-4)).toEqual(["old-999", "a-one", "a-two", "b-one"])
   } finally {
     a.app.renderer.destroy()
     b.app.renderer.destroy()

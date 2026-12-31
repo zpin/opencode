@@ -9,6 +9,7 @@ import { safeWatch } from "../util/watch"
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import path from "path"
 import { TuiKeybind } from "./keybind"
+import { verbosityLevels } from "./verbosity"
 
 export interface Interface {
   readonly path?: string
@@ -178,9 +179,9 @@ export const Info = Schema.Struct({
       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
         description: "Group related transcript items automatically or render each item separately",
       }),
-      verbosity: Schema.optional(Schema.Literals(["low", "medium", "high"])).annotate({
+      verbosity: Schema.optional(Schema.Literals(verbosityLevels)).annotate({
         description:
-          "Transcript detail level: low summarizes each run of tools and thoughts, high opens exploration and instruction groups",
+          "Low summarizes activity, diffs also shows file changes, medium shows individual commands, high expands exploration and instructions",
       }),
       image_preview: Schema.optional(Schema.Boolean).annotate({
         description: "Show user attachment and tool-result images in the session transcript",
